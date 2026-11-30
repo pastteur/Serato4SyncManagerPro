@@ -258,10 +258,15 @@ def ler_faixas_crate_binaria(caminho_crate: Path):
     return set(), [], [], None
 
 
+_NEWORDER_TEXT_HEADER_MARKER = b"__TEXT_UTF16BE__"
+_NEWORDER_TEXT_PREFIX = "[begin record]".encode("utf-16-be")
+
+
 def parse_neworder_pref(data: bytes, strict: bool = False):
     """
-    Analisa estruturalmente o arquivo neworder.pref extraindo a ordem configurada
-    das crates e preservando quaisquer blocos desconhecidos válidos.
+    Analisa estruturalmente o arquivo neworder.pref nos dois formatos nativos do Serato DJ Pro:
+    1) Formato texto UTF-16-BE ('[begin record]' / '[crate]...' / '[end record]')
+    2) Formato binário TLV ('vrsn' / 'nior' / 'tvcn')
     Rejeita cabeçalhos inválidos, blocos truncados, TLVs malformados e bytes residuais.
     Retorna (header_bytes, ordered_crate_names, outros_blocos).
     """
@@ -270,7 +275,32 @@ def parse_neworder_pref(data: bytes, strict: bool = False):
             raise ValueError(msg)
         return None, [], []
 
-    if not data or len(data) < 8 or not data.startswith(b'vrsn'):
+    if not data or len(data) < 8:
+        return _fail("Cabeçalho vrsn ausente ou inválido em neworder.pref.")
+
+    # Suporte nativo ao formato texto UTF-16-BE do Serato DJ Pro ([begin record] ... [end record])
+    data_no_bom = data[2:] if data.startswith(b"\xfe\xff") else data
+    if data_no_bom.startswith(_NEWORDER_TEXT_PREFIX):
+        if len(data_no_bom) % 2 != 0:
+            return _fail("Arquivo neworder.pref UTF-16-BE com número ímpar de bytes.")
+        try:
+            text = data_no_bom.decode("utf-16-be")
+        except UnicodeDecodeError as e:
+            return _fail(f"Falha ao decodificar neworder.pref UTF-16-BE: {e}")
+
+        lines = [ln.strip("\r") for ln in text.splitlines() if ln.strip("\r").strip()]
+        if not lines or lines[0].strip() != "[begin record]":
+            return _fail("Cabeçalho '[begin record]' ausente em neworder.pref.")
+        if lines[-1].strip() != "[end record]":
+            return _fail("Marcador '[end record]' ausente no final de neworder.pref.")
+
+        ordered_crates = []
+        for ln in lines[1:-1]:
+            if ln.startswith("[crate]"):
+                ordered_crates.append(normalizar_nfc(ln[7:]))
+        return _NEWORDER_TEXT_HEADER_MARKER, ordered_crates, []
+
+    if not data.startswith(b'vrsn'):
         return _fail("Cabeçalho vrsn ausente ou inválido em neworder.pref.")
 
     try:
@@ -506,10 +536,9 @@ def _load_cached_plan_signatures(paths: list) -> tuple:
             missing.append(p)
 
     db_path = _get_plan_signatures_db_path()
-    if not db_path.exists():
-        return hits, [p for p in paths if stat_map.get(p) is not None] + missing, stat_map
-
     try:
+        if not db_path.exists():
+            return hits, [p for p in paths if stat_map.get(p) is not None] + missing, stat_map
         conn = sqlite3.connect(str(db_path), timeout=5.0)
         try:
             _ensure_plan_signatures_table(conn)
@@ -1574,14 +1603,22 @@ def sincronizar_biblioteca(mp3_dir_str: str, serato_dir_str: str, logs_dir_str: 
                 lista_pref_final.append(item)
 
     if not dry_run and not varredura_incompleta and not erros_gravacao and not pref_invalido:
-        blocos_nior = []
-        for item in lista_pref_final:
-            item_limpo = item.replace("[", "").replace("]", "").replace("'", "").replace('"', "")
-            nior = criar_tag_tlv('tvcn', normalizar_nfc(item_limpo))
-            blocos_nior.append(b'nior' + struct.pack('>I', len(nior)) + nior)
+        if header_pref == _NEWORDER_TEXT_HEADER_MARKER:
+            linhas_pref = ["[begin record]"]
+            for item in lista_pref_final:
+                item_limpo = item.replace("[", "").replace("]", "").replace("'", "").replace('"', "")
+                linhas_pref.append(f"[crate]{normalizar_nfc(item_limpo)}")
+            linhas_pref.append("[end record]")
+            novo_conteudo_pref = ("\n".join(linhas_pref) + "\n").encode("utf-16-be")
+        else:
+            blocos_nior = []
+            for item in lista_pref_final:
+                item_limpo = item.replace("[", "").replace("]", "").replace("'", "").replace('"', "")
+                nior = criar_tag_tlv('tvcn', normalizar_nfc(item_limpo))
+                blocos_nior.append(b'nior' + struct.pack('>I', len(nior)) + nior)
 
-        cabecalho_usar = header_pref if (header_pref and len(header_pref) >= 8) else b'vrsn\x00\x00\x00\x08\x001\x00.\x000\x000'
-        novo_conteudo_pref = cabecalho_usar + b''.join(outros_pref_blocos) + b''.join(blocos_nior)
+            cabecalho_usar = header_pref if (header_pref and len(header_pref) >= 8) else b'vrsn\x00\x00\x00\x08\x001\x00.\x000\x000'
+            novo_conteudo_pref = cabecalho_usar + b''.join(outros_pref_blocos) + b''.join(blocos_nior)
 
         pref_alterado = True
         if pref_existed_before and pref_orig_bytes == novo_conteudo_pref:

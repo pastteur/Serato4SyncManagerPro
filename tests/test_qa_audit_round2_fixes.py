@@ -107,6 +107,38 @@ def test_qa001_sync_preserves_invalid_neworder_pref_and_fails_explicitly(tmp_pat
     assert not (serato_dir / "Subcrates" / "House.crate").exists()
 
 
+def test_qa001b_sync_supports_utf16be_text_neworder_pref(tmp_path, monkeypatch):
+    monkeypatch.setattr(journal, "JOURNAL_PATH", tmp_path / "journal.sqlite")
+    mp3_dir = tmp_path / "MP3" / "House"
+    serato_dir = tmp_path / "_Serato_"
+    logs_dir = tmp_path / "logs"
+    mp3_dir.mkdir(parents=True)
+    (serato_dir / "Subcrates").mkdir(parents=True)
+    logs_dir.mkdir(parents=True)
+
+    AcousticFixtureGenerator.create_tagged_transient_mp3(mp3_dir / "Track.mp3", duration_sec=12.0)
+
+    text_pref = "[begin record]\n[crate]Axé\n[crate]House\n[end record]\n".encode("utf-16-be")
+    pref_path = serato_dir / "neworder.pref"
+    pref_path.write_bytes(text_pref)
+
+    ok_dry, res_dry = serato_macos_app.sincronizar_biblioteca(
+        str(tmp_path / "MP3"), str(serato_dir), str(logs_dir), dry_run=True
+    )
+    assert ok_dry is True
+    assert res_dry["sucesso"] is True
+
+    ok_run, res_run = serato_macos_app.sincronizar_biblioteca(
+        str(tmp_path / "MP3"), str(serato_dir), str(logs_dir), dry_run=False
+    )
+    assert ok_run is True
+    assert res_run["sucesso"] is True
+    updated_text = pref_path.read_bytes().decode("utf-16-be")
+    assert updated_text.startswith("[begin record]\n")
+    assert "[crate]House\n" in updated_text
+    assert updated_text.endswith("[end record]\n")
+
+
 # =============================================================================
 # QA-002 — Detecção real de transientes e respeito à confiança
 # =============================================================================
