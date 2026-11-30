@@ -252,6 +252,12 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
   const handleCommitEnergy = async () => {
     if (!energyPreview || !mp3Path) return;
     setIsCommittingEnergy(true);
+    setEnergyProgress({
+      processados: 0,
+      total: energyPreview.total || 0,
+      percentual: 0,
+      faixa_atual: 'Gravando tags Energy nos MP3s...'
+    });
     if (onAddLog) onAddLog(`✍️ Gravando tags de Energy (${targetEnergyTag.toUpperCase()}) aprovadas pelo usuário...`);
 
     try {
@@ -859,6 +865,21 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
                 </div>
               )}
 
+              {isCommittingEnergy && energyProgress && (
+                <div className="space-y-1 pt-1">
+                  <div className="flex justify-between text-[11px] text-rose-300 font-mono">
+                    <span className="truncate max-w-[300px]">{energyProgress.faixa_atual}</span>
+                    <span>{energyProgress.percentual}% ({energyProgress.processados}/{energyProgress.total})</span>
+                  </div>
+                  <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                    <div
+                      className="bg-gradient-to-r from-rose-500 to-amber-400 h-full transition-all duration-200"
+                      style={{ width: `${Math.max(2, energyProgress.percentual)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="p-2 bg-emerald-950/40 border border-emerald-800/40 rounded text-[11px] text-emerald-400 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>Registrado no Journal de auditoria. Suporta restauração instantânea via botão Undo.</span>
@@ -1032,6 +1053,21 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
                   </div>
                 )}
               </div>
+
+              {isCommittingEnergy && energyProgress && (
+                <div className="space-y-1 pt-1">
+                  <div className="flex justify-between text-[11px] text-rose-300 font-mono">
+                    <span className="truncate max-w-[300px]">{energyProgress.faixa_atual}</span>
+                    <span>{energyProgress.percentual}% ({energyProgress.processados}/{energyProgress.total})</span>
+                  </div>
+                  <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                    <div
+                      className="bg-gradient-to-r from-rose-500 to-amber-400 h-full transition-all duration-200"
+                      style={{ width: `${Math.max(2, energyProgress.percentual)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="p-2 bg-emerald-950/40 border border-emerald-800/40 rounded text-[11px] text-emerald-400 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 shrink-0" />

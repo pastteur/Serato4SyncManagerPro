@@ -619,7 +619,7 @@ def analyze_energy_batch(folder, limit=0, write=True, target_tag="grouping", emi
             _save_energy_cache(cache_updates)
             cache_updates.clear()
 
-        if emit and (idx % 25 == 0 or idx == total or not cache_valid):
+        if emit and (idx % 10 == 0 or idx == total or not cache_valid or write):
             print(json.dumps({"tipo": "progresso", "processados": idx, "total": total,
                               "faixa": p.name, "resultado": item}, ensure_ascii=False), flush=True)
 
