@@ -60,11 +60,12 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
     faixa_atual: string;
   } | null>(null);
   const [targetEnergyTag, setTargetEnergyTag] = useState<'grouping' | 'comment' | 'both'>('grouping');
-  const [energyLimit, setEnergyLimit] = useState<number>(50);
+  const [energyLimit, setEnergyLimit] = useState<number>(0);
   const [energyCrate, setEnergyCrate] = useState<string>('');
   const [energyResult, setEnergyResult] = useState<any | null>(null);
   const [energyPreview, setEnergyPreview] = useState<any | null>(null);
   const [isCommittingEnergy, setIsCommittingEnergy] = useState<boolean>(false);
+  const [energyForceReanalyze, setEnergyForceReanalyze] = useState<boolean>(false);
 
   const sortedCrates = React.useMemo(() => {
     return [...availableCrates].sort((a, b) =>
@@ -202,14 +203,22 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
   };
 
   // ETAPA 1 e 2: Análise Acústica e Apresentação de Prévia (Sem Gravação)
-  const handleAnalyzeEnergyPreview = async () => {
+  const handleAnalyzeEnergyPreview = async (forceReanalyze: boolean = false) => {
     if (!isTauri || !mp3Path) {
       alert('Selecione o diretório MP3 Master primeiro.');
       return;
     }
+    setEnergyForceReanalyze(forceReanalyze);
     setIsAnalyzingEnergy(true);
     setEnergyProgress({ processados: 0, total: energyLimit, percentual: 0, faixa_atual: 'Analisando áudio...' });
-    if (onAddLog) onAddLog(`⚡ Analisando Energy (1-10) em lote (${energyLimit} faixas) para prévia...`);
+    const escopoLabel = energyLimit === 0 ? 'toda a biblioteca' : `${energyLimit} faixas`;
+    if (onAddLog) {
+      onAddLog(
+        forceReanalyze
+          ? `🔄 Reavaliando Energy (1-10) em ${escopoLabel} (ignorando tabela anterior)...`
+          : `⚡ Analisando Energy (1-10) em ${escopoLabel} (modo incremental via tabela SQLite)...`
+      );
+    }
 
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -219,7 +228,8 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
         write: false,
         targetTag: targetEnergyTag,
         seratoPath: energyCrate && seratoPath ? seratoPath : null,
-        crateName: energyCrate || null
+        crateName: energyCrate || null,
+        forceReanalyze
       });
       const data = JSON.parse(resJson);
       if (!data.sucesso) {
@@ -227,7 +237,9 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
       }
       setEnergyPreview(data);
       if (onAddLog) {
-        onAddLog(`🔍 Prévia de Energy gerada: ${data.total || 0} faixas analisadas. Aguardando aprovação explícita.`);
+        onAddLog(
+          `🔍 Prévia de Energy gerada: ${data.total || 0} faixas (${data.cache_hits || 0} da tabela, ${data.novas_ou_alteradas || 0} novas/alteradas). Aguardando aprovação.`
+        );
       }
     } catch (e: any) {
       alert(`Erro na análise de Energy: ${e}`);
@@ -250,7 +262,8 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
         write: true,
         targetTag: targetEnergyTag,
         seratoPath: energyCrate && seratoPath ? seratoPath : null,
-        crateName: energyCrate || null
+        crateName: energyCrate || null,
+        forceReanalyze: energyForceReanalyze
       });
       const data = JSON.parse(resJson);
       if (!data.sucesso) {
@@ -589,14 +602,27 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
               </div>
             </div>
 
-            <button
-              onClick={handleAnalyzeEnergyPreview}
-              disabled={isAnalyzingEnergy || !mp3Path}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-500 hover:bg-rose-400 text-black transition shadow cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isAnalyzingEnergy ? 'animate-spin' : ''}`} />
-              <span>{isAnalyzingEnergy ? 'Analisando...' : 'Mapear Energia (Prévia)'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => handleAnalyzeEnergyPreview(false)}
+                disabled={isAnalyzingEnergy || !mp3Path}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-500 hover:bg-rose-400 text-black transition shadow cursor-pointer disabled:opacity-50"
+                title="Analisa apenas faixas novas ou alteradas usando a tabela SQLite"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isAnalyzingEnergy && !energyForceReanalyze ? 'animate-spin' : ''}`} />
+                <span>{isAnalyzingEnergy && !energyForceReanalyze ? 'Analisando...' : 'Mapear Energia (Incremental)'}</span>
+              </button>
+
+              <button
+                onClick={() => handleAnalyzeEnergyPreview(true)}
+                disabled={isAnalyzingEnergy || !mp3Path}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer disabled:opacity-50"
+                title="Ignora a tabela salva e reavalia todas as faixas novamente para realocar divergências"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${isAnalyzingEnergy && energyForceReanalyze ? 'animate-spin' : ''}`} />
+                <span>{isAnalyzingEnergy && energyForceReanalyze ? 'Reavaliando...' : 'Reavaliar Tudo'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl text-xs space-y-2">
@@ -632,16 +658,15 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-300">Limite de Faixas:</span>
+              <span className="text-slate-300">Escopo de Faixas:</span>
               <select
                 value={energyLimit}
                 onChange={(e) => setEnergyLimit(Number(e.target.value))}
                 disabled={isAnalyzingEnergy}
                 className="bg-slate-800 border border-slate-700 rounded px-2 py-1 text-white font-mono text-[11px] focus:outline-none focus:border-rose-400 cursor-pointer"
               >
-                <option value={20}>20 Faixas</option>
+                <option value={0}>Toda a Biblioteca (Incremental)</option>
                 <option value={50}>50 Faixas</option>
-                <option value={100}>100 Faixas</option>
                 <option value={250}>250 Faixas</option>
                 <option value={1000}>1.000 Faixas</option>
               </select>
@@ -795,8 +820,14 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
 
             <div className="p-3 bg-slate-900/80 border border-slate-800 rounded-xl space-y-2 text-xs">
               <div className="flex items-center justify-between text-slate-300">
-                <span>Total de faixas analisadas:</span>
+                <span>Total no escopo:</span>
                 <strong className="text-white font-mono">{energyPreview.total || 0} faixas</strong>
+              </div>
+              <div className="flex items-center justify-between text-slate-300">
+                <span>Reaproveitadas da tabela / Novas ou alteradas:</span>
+                <strong className="text-emerald-400 font-mono">
+                  {energyPreview.cache_hits || 0} tabela • {energyPreview.novas_ou_alteradas || 0} analisadas agora
+                </strong>
               </div>
               <div className="flex items-center justify-between text-slate-300">
                 <span>Coluna de destino no Serato:</span>

@@ -4104,29 +4104,32 @@ mod commands {
         param: Option<String>
     ) -> Result<String, String> {
         let _guard = bloqueio_serato_e_concorrencia(Some(&app), "aplicar receita de organização de tags")?;
-        let mut args = vec!["--recipe".into(), recipe_name];
-        if let Some(p) = param {
-            if !p.trim().is_empty() {
-                args.push("--param".into());
-                args.push(p);
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut args = vec!["--recipe".into(), recipe_name];
+            if let Some(p) = param {
+                if !p.trim().is_empty() {
+                    args.push("--param".into());
+                    args.push(p);
+                }
             }
-        }
-        if files.len() > 30 {
-            let tmp_path = std::env::temp_dir().join(format!("recipe_files_{}.json", generate_operacao_id()));
-            let json_str = serde_json::to_string(&files).map_err(|e| e.to_string())?;
-            std::fs::write(&tmp_path, json_str).map_err(|e| format!("Falha ao gravar arquivo temporário: {}", e))?;
-            args.push("--files-file".into());
-            args.push(tmp_path.to_string_lossy().to_string());
-            let res = run_py_json(&app, "recipe_engine.py", &args);
-            let _ = std::fs::remove_file(&tmp_path);
-            res
-        } else {
-            args.push("--files".into());
-            for f in files {
-                args.push(f);
+            let mut _tmp_guard: Option<TempFileCleanup> = None;
+            if files.len() > 30 {
+                let tmp_path = std::env::temp_dir().join(format!("recipe_files_{}.json", generate_operacao_id()));
+                let json_str = serde_json::to_string(&files).map_err(|e| e.to_string())?;
+                std::fs::write(&tmp_path, json_str).map_err(|e| format!("Falha ao gravar arquivo temporário: {}", e))?;
+                args.push("--files-file".into());
+                args.push(tmp_path.to_string_lossy().to_string());
+                _tmp_guard = Some(TempFileCleanup::new(tmp_path));
+            } else {
+                args.push("--files".into());
+                for f in files {
+                    args.push(f);
+                }
             }
-            run_py_json(&app, "recipe_engine.py", &args)
-        }
+            run_py_json_with_timeout(&app, "recipe_engine.py", &args, 1800)
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de aplicação de receita: {}", e))?
     }
 
     #[tauri::command]
@@ -4286,62 +4289,71 @@ mod commands {
         target_tag: String,
         serato_path: Option<String>,
         crate_name: Option<String>,
+        force_reanalyze: Option<bool>,
     ) -> Result<String, String> {
         let _guard = if write {
             Some(bloqueio_serato_e_concorrencia(Some(&app), "gravar Energy nas tags")?)
         } else {
             None
         };
-        let mut cmd = find_python_cmd(Some(&app), "music_analysis.py")?;
-        cmd.arg("--energy-batch").arg(&mp3_path);
-        cmd.arg("--limit").arg(limit.to_string());
-        cmd.arg("--target-tag").arg(target_tag);
-        if let (Some(sp), Some(cn)) = (serato_path, crate_name) {
-            if !sp.trim().is_empty() && !cn.trim().is_empty() {
-                cmd.arg("--serato").arg(sp.trim());
-                cmd.arg("--crate").arg(cn.trim());
-            }
-        }
-        if write {
-            cmd.arg("--write");
-        }
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|e| format!("Falha ao iniciar análise de energia: {}", e))?;
-        let stderr_pipe = child.stderr.take();
-        let err_drain = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(pipe) = stderr_pipe {
-                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    if !s.is_empty() { s.push('\n'); }
-                    s.push_str(&line);
+        let force_re = force_reanalyze.unwrap_or(false);
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut cmd = find_python_cmd(Some(&app), "music_analysis.py")?;
+            cmd.arg("--energy-batch").arg(&mp3_path);
+            cmd.arg("--limit").arg(limit.to_string());
+            cmd.arg("--target-tag").arg(target_tag);
+            if let (Some(sp), Some(cn)) = (serato_path, crate_name) {
+                if !sp.trim().is_empty() && !cn.trim().is_empty() {
+                    cmd.arg("--serato").arg(sp.trim());
+                    cmd.arg("--crate").arg(cn.trim());
                 }
             }
-            s
-        });
+            if write {
+                cmd.arg("--write");
+            }
+            if force_re {
+                cmd.arg("--force-reanalyze");
+            }
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        let mut final_json = String::new();
-        if let Some(stdout) = child.stdout.take() {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let trimmed = line.trim();
-                if trimmed.starts_with('{') {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                        match val.get("tipo").and_then(|v| v.as_str()) {
-                            Some("progresso") => {
-                                let _ = window.emit("energy-progress", trimmed);
+            let mut child = cmd.spawn().map_err(|e| format!("Falha ao iniciar análise de energia: {}", e))?;
+            let stderr_pipe = child.stderr.take();
+            let err_drain = std::thread::spawn(move || {
+                let mut s = String::new();
+                if let Some(pipe) = stderr_pipe {
+                    for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                        if !s.is_empty() { s.push('\n'); }
+                        s.push_str(&line);
+                    }
+                }
+                s
+            });
+
+            let mut final_json = String::new();
+            if let Some(stdout) = child.stdout.take() {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with('{') {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                            match val.get("tipo").and_then(|v| v.as_str()) {
+                                Some("progresso") => {
+                                    let _ = window.emit("energy-progress", trimmed);
+                                }
+                                Some("fim") => {
+                                    final_json = trimmed.to_string();
+                                }
+                                _ => {}
                             }
-                            Some("fim") => {
-                                final_json = trimmed.to_string();
-                            }
-                            _ => {}
                         }
                     }
                 }
             }
-        }
-        let stderr_output = err_drain.join().unwrap_or_default();
-        let status = child.wait().map_err(|e| format!("Falha ao aguardar análise de energia: {}", e))?;
-        evaluate_energy_batch_output(status.code(), status.success(), &final_json, &stderr_output)
+            let stderr_output = err_drain.join().unwrap_or_default();
+            let status = child.wait().map_err(|e| format!("Falha ao aguardar análise de energia: {}", e))?;
+            evaluate_energy_batch_output(status.code(), status.success(), &final_json, &stderr_output)
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de análise de energia: {}", e))?
     }
 
     #[tauri::command]

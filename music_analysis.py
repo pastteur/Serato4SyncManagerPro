@@ -441,9 +441,82 @@ def write_energy_tag(filepath, energy: int, target_tag: str = "grouping", overwr
         }
 
 
-def analyze_energy_batch(folder, limit=50, write=True, target_tag="grouping", emit=True,
-                         serato_dir="", crate_name=""):
-    """Analisa e opcionalmente grava Energy para lote de arquivos (biblioteca ou crate específica)."""
+def _get_energy_cache_db_path() -> Path:
+    env_p = os.environ.get("SERATO_ENERGY_CACHE_DB")
+    if env_p:
+        return Path(env_p)
+    return Path.home() / ".serato_energy_cache.sqlite"
+
+
+def _load_energy_cache() -> Dict[str, tuple]:
+    db_path = _get_energy_cache_db_path()
+    try:
+        if not db_path.exists():
+            return {}
+        from sqlite_utils import open_db
+        with open_db(db_path, timeout=5.0) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS energy_cache (
+                    abs_path TEXT PRIMARY KEY,
+                    size INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    energy INTEGER NOT NULL,
+                    rms_db REAL NOT NULL,
+                    target_tag TEXT,
+                    written INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            rows = conn.execute(
+                "SELECT abs_path, size, mtime_ns, energy, rms_db, target_tag, written FROM energy_cache"
+            ).fetchall()
+            return {r[0]: (r[1], r[2], r[3], r[4], r[5], r[6]) for r in rows}
+    except Exception:
+        return {}
+
+
+def _save_energy_cache(rows: list) -> None:
+    if not rows:
+        return
+    db_path = _get_energy_cache_db_path()
+    try:
+        from sqlite_utils import open_db
+        with open_db(db_path, timeout=5.0) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS energy_cache (
+                    abs_path TEXT PRIMARY KEY,
+                    size INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    energy INTEGER NOT NULL,
+                    rms_db REAL NOT NULL,
+                    target_tag TEXT,
+                    written INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            conn.executemany(
+                """
+                INSERT OR REPLACE INTO energy_cache
+                    (abs_path, size, mtime_ns, energy, rms_db, target_tag, written, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def analyze_energy_batch(folder, limit=0, write=True, target_tag="grouping", emit=True,
+                         serato_dir="", crate_name="", force_reanalyze=False):
+    """
+    Analisa e opcionalmente grava Energy para toda a biblioteca (limit=0) ou crate específica.
+    Usa a tabela SQLite energy_cache para aplicar análise somente nas faixas novas/alteradas,
+    ou reavalia tudo quando force_reanalyze=True.
+    """
+    import datetime
+    import unicodedata
+
     files = []
     if serato_dir and crate_name:
         from crate_ops import get_crate_path, library_root_for
@@ -476,31 +549,92 @@ def analyze_energy_batch(folder, limit=50, write=True, target_tag="grouping", em
         files = files[: int(limit)]
     total = len(files)
     resultados = []
+    cache_map = {} if force_reanalyze else _load_energy_cache()
+    cache_hits = 0
+    novas_ou_alteradas = 0
+    cache_updates = []
+    now_iso = datetime.datetime.now().isoformat(timespec="seconds")
 
     for idx, p in enumerate(files, 1):
-        res = analyze_file(p)
+        abs_str = unicodedata.normalize("NFC", os.path.abspath(str(p)))
+        try:
+            st = os.stat(p)
+            sz = st.st_size
+            mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+        except OSError:
+            sz, mtime_ns = 0, 0
+
+        cached = cache_map.get(abs_str)
+        cache_valid = (
+            not force_reanalyze
+            and cached is not None
+            and cached[0] == sz
+            and cached[1] == mtime_ns
+        )
+
         item = {"arquivo": str(p), "nome": p.name}
-        if res.get("sucesso"):
-            item["energy"] = res.get("energy", 5)
-            item["rms_db"] = res.get("rms_db", -18.0)
+        if cache_valid:
+            cache_hits += 1
+            energy_val = int(cached[2])
+            rms_val = float(cached[3])
+            cached_tag = cached[4] or ""
+            already_written = bool(cached[5])
+            item["energy"] = energy_val
+            item["rms_db"] = rms_val
+            item["do_cache"] = True
             if write:
-                w = write_energy_tag(str(p), energy=res["energy"], target_tag=target_tag)
-                item["gravado"] = bool(w.get("gravado"))
-                if not w.get("sucesso"):
-                    item["erro"] = w.get("erro")
+                if already_written and cached_tag == target_tag:
+                    item["gravado"] = False
+                    item["inalterado"] = True
+                else:
+                    w = write_energy_tag(str(p), energy=energy_val, target_tag=target_tag)
+                    item["gravado"] = bool(w.get("gravado"))
+                    if w.get("gravado"):
+                        cache_updates.append((abs_str, sz, mtime_ns, energy_val, rms_val, target_tag, 1, now_iso))
+                    if not w.get("sucesso"):
+                        item["erro"] = w.get("erro")
         else:
-            item["erro"] = res.get("erro")
+            novas_ou_alteradas += 1
+            res = analyze_file(p)
+            if res.get("sucesso"):
+                energy_val = int(res.get("energy", 5))
+                rms_val = float(res.get("rms_db", -18.0))
+                item["energy"] = energy_val
+                item["rms_db"] = rms_val
+                item["do_cache"] = False
+                written_flag = 0
+                if write:
+                    w = write_energy_tag(str(p), energy=energy_val, target_tag=target_tag)
+                    item["gravado"] = bool(w.get("gravado"))
+                    if w.get("gravado"):
+                        written_flag = 1
+                    if not w.get("sucesso"):
+                        item["erro"] = w.get("erro")
+                cache_updates.append((abs_str, sz, mtime_ns, energy_val, rms_val, target_tag if written_flag else (cached[4] if cached else ""), written_flag, now_iso))
+            else:
+                item["erro"] = res.get("erro")
+
         resultados.append(item)
-        if emit:
+        if len(cache_updates) >= 100:
+            _save_energy_cache(cache_updates)
+            cache_updates.clear()
+
+        if emit and (idx % 25 == 0 or idx == total or not cache_valid):
             print(json.dumps({"tipo": "progresso", "processados": idx, "total": total,
                               "faixa": p.name, "resultado": item}, ensure_ascii=False), flush=True)
+
+    if cache_updates:
+        _save_energy_cache(cache_updates)
 
     import uuid
     final = {"tipo": "fim", "sucesso": True, "total": total,
              "analisadas": sum(1 for r in resultados if "energy" in r),
              "gravadas": sum(1 for r in resultados if r.get("gravado")),
+             "cache_hits": cache_hits,
+             "novas_ou_alteradas": novas_ou_alteradas,
+             "force_reanalyze": bool(force_reanalyze),
              "erros": sum(1 for r in resultados if r.get("erro")),
-             "resultados": resultados,
+             "resultados": resultados[:500],
              "operacao_id": str(uuid.uuid4())}
     if emit:
         print(json.dumps(final, ensure_ascii=False), flush=True)
@@ -976,8 +1110,9 @@ def main():
     parser.add_argument("--profile", type=str, default="warmup", choices=["warmup", "peak", "rollercoaster", "harmonic"])
     parser.add_argument("--max-tracks", type=int, default=20, help="Máximo de faixas para a crate curada")
     parser.add_argument("--start-track", type=str, default="", help="Faixa inicial opcional")
-    parser.add_argument("--limit", type=int, default=50, help="Máximo de faixas no lote")
+    parser.add_argument("--limit", type=int, default=0, help="Máximo de faixas no lote (0 = todas)")
     parser.add_argument("--write", action="store_true", help="Grava TBPM/TKEY (apenas MP3, com journal)")
+    parser.add_argument("--force-reanalyze", action="store_true", help="Ignora cache energy_cache e reavalia tudo")
     parser.add_argument("--include-filled", action="store_true", help="Inclui faixas que já têm BPM e tom")
     args = parser.parse_args()
 
@@ -1002,7 +1137,8 @@ def main():
     if args.energy_batch:
         final = analyze_energy_batch(args.energy_batch, limit=args.limit, write=args.write,
                                      target_tag=args.target_tag, emit=True,
-                                     serato_dir=args.serato, crate_name=args.crate)
+                                     serato_dir=args.serato, crate_name=args.crate,
+                                     force_reanalyze=args.force_reanalyze)
         sys.exit(0 if final.get("sucesso") else 1)
 
     if args.analyze:
