@@ -1,11 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Search, HardDrive, Trash2, ShieldAlert, Sparkles, RefreshCw, 
+  Search, Trash2, ShieldAlert, Sparkles, RefreshCw, 
   ArrowRight, CheckCircle2, Music, Radio, Key, Tag, Undo2, 
-  Play, Pause, AlertTriangle, Layers, Zap, FolderSearch,
+  Play, Pause, AlertTriangle, Layers, Zap,
   Flame, Sliders, Wand2, TrendingUp, BarChart2, ShieldCheck, Check
 } from 'lucide-react';
-import { OrphanFilesModal } from './OrphanFilesModal';
 
 interface AvailableCrateOption {
   nome_crate: string;
@@ -41,11 +40,6 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [isSyncingFts, setIsSyncingFts] = useState<boolean>(false);
-
-  // Estados dos Arquivos Órfãos
-  const [orphanReport, setOrphanReport] = useState<any | null>(null);
-  const [isScanningOrphans, setIsScanningOrphans] = useState<boolean>(false);
-  const [isOrphanModalOpen, setIsOrphanModalOpen] = useState<boolean>(false);
 
   // Estados do DeckWatch
   const [deckwatchTrack, setDeckwatchTrack] = useState<any | null>(null);
@@ -183,28 +177,6 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
       alert(`Falha ao sincronizar FTS5: ${e}`);
     } finally {
       setIsSyncingFts(false);
-    }
-  };
-
-  // Varredura de Arquivos Órfãos
-  const handleScanOrphans = async () => {
-    if (!isTauri || !mp3Path || !seratoPath) {
-      alert('Selecione as pastas MP3 Master e _Serato_ para varrer órfãos.');
-      return;
-    }
-    setIsScanningOrphans(true);
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const resJson = await invoke<string>('scan_unused_files', { mp3Path, seratoPath });
-      const data = JSON.parse(resJson);
-      setOrphanReport(data);
-      if (onAddLog) {
-        onAddLog(`🔍 Varredura de Órfãos: ${data.total_unused || 0} faixas encontradas (${data.total_unused_gb || 0} GB sem Crate).`);
-      }
-    } catch (e: any) {
-      alert(`Erro ao escanear órfãos: ${e}`);
-    } finally {
-      setIsScanningOrphans(false);
     }
   };
 
@@ -454,58 +426,8 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
         )}
       </div>
 
-      {/* 2. Grid de Utilitários Avançados (Órfãos, Pioneer, Now Playing, Undo) */}
+      {/* 2. Grid de Utilitários Avançados (Pioneer, Now Playing, Undo) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        
-        {/* Card: Scanner de Arquivos Órfãos */}
-        <div className="bg-serato-card border border-serato-cardBorder rounded-2xl p-5 shadow-lg space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-400">
-                <HardDrive className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="text-sm font-bold text-white">Scanner de Arquivos Órfãos</h4>
-                <p className="text-xs text-slate-400">Encontra áudios no SSD fora de qualquer Crate.</p>
-              </div>
-            </div>
-
-            <button
-              onClick={handleScanOrphans}
-              disabled={isScanningOrphans || !mp3Path}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition disabled:opacity-50 cursor-pointer"
-            >
-              {isScanningOrphans ? 'Varrendo...' : 'Escanear Órfãos'}
-            </button>
-          </div>
-
-          {orphanReport && (
-            <div className="p-3 bg-slate-900/60 border border-slate-800 rounded-xl text-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-300">Faixas Órfãs Encontradas:</span>
-                <span className="font-bold text-amber-400 font-mono">{orphanReport.total_unused} faixas</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-300">Espaço Ocupado sem Crate:</span>
-                <span className="font-bold text-rose-400 font-mono">{orphanReport.total_unused_gb} GB</span>
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Essas faixas estão no HD mas não foram adicionadas a nenhuma playlist do Serato.
-              </p>
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsOrphanModalOpen(true)}
-                  className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-black transition cursor-pointer shadow-sm"
-                >
-                  <FolderSearch className="w-4 h-4" />
-                  <span>Visualizar, Reproduzir & Tratar Órfãos</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
         {/* Card: Exportação Pioneer USB */}
         <div className="bg-serato-card border border-serato-cardBorder rounded-2xl p-5 shadow-lg space-y-3">
           <div className="flex items-center justify-between">
@@ -986,24 +908,6 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
           </div>
         </div>
       )}
-
-      {/* Modal de Gerenciamento Completo de Órfãos (Visualizar, Reproduzir, Finder, Excluir) */}
-      <OrphanFilesModal
-        isOpen={isOrphanModalOpen}
-        onClose={() => setIsOrphanModalOpen(false)}
-        report={orphanReport}
-        mp3Path={mp3Path || ''}
-        seratoPath={seratoPath || ''}
-        onOpenFileInFinder={onOpenFileInFinder}
-        onPlayTrack={(track) => {
-          if (onPlayTrack) {
-            onPlayTrack({ url: track.caminho, nome: track.nome, artista: track.artista });
-          }
-        }}
-        onMoveToTrash={onMoveToTrash}
-        onAddLog={onAddLog}
-        onUpdateReport={(updated) => setOrphanReport(updated)}
-      />
 
     </div>
   );

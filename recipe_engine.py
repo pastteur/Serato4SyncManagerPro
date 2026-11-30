@@ -125,7 +125,9 @@ URL_PATTERNS = [
     re.compile(r'(?:^|\s)www[\.\-_/]*(?:\s|$)', re.IGNORECASE),
 ]
 
-LEADING_TRACK_NUM = re.compile(r'^\d{1,3}(?:\s*[-–.]\s*|\s+)(?=[A-Za-zÀ-ÿ])')
+# Remove apenas numerações explícitas de faixa (ex: "01 - ", "11. ", "09) ", ou "01 " com zero à esquerda),
+# preservando nomes de artistas com números como "50 Cent", "20 Century Fox", "21 Savage", "2 Chainz".
+LEADING_TRACK_NUM = re.compile(r'^(?:\d{1,3}\s*[-–.)]\s*(?=[A-Za-zÀ-ÿ0-9])|0[1-9]\s+(?=[A-Za-zÀ-ÿ]))')
 
 GENERIC_ARTISTS = {
     "unknown", "desconhecido", "sem artista", "artista desconhecido",

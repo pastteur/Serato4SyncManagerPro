@@ -411,6 +411,14 @@ class TestLexiconFeatures(unittest.TestCase):
             re_eng.smart_remove_number_prefix("12. Outra Faixa"),
             "Outra Faixa"
         )
+        self.assertEqual(
+            re_eng.smart_remove_number_prefix("50 Cent - In Da Club"),
+            "50 Cent - In Da Club"
+        )
+        self.assertEqual(
+            re_eng.smart_remove_number_prefix("20 Century Fox Intro"),
+            "20 Century Fox Intro"
+        )
 
         # Remove promo & URLs
         self.assertEqual(

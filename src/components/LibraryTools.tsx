@@ -8,6 +8,7 @@ interface LibraryToolsProps {
   mp3Path: string;
   seratoPath: string;
   onPlayTrack?: (track: PlayingTrackInfo) => void;
+  mode?: 'library' | 'crates';
 }
 
 const isTauriEnv = () => typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
@@ -62,7 +63,7 @@ const EmptyState: React.FC<{ text: string }> = ({ text }) => (
   <div className="py-4 text-center text-[11px] text-serato-muted border border-dashed border-serato-cardBorder rounded-lg">{text}</div>
 );
 
-export const LibraryTools: React.FC<LibraryToolsProps> = ({ onAddLog, mp3Path, seratoPath, onPlayTrack }) => {
+export const LibraryTools: React.FC<LibraryToolsProps> = ({ onAddLog, mp3Path, seratoPath, onPlayTrack, mode = 'library' }) => {
   const isTauri = isTauriEnv();
   const ready = Boolean(mp3Path && seratoPath);
 
@@ -378,6 +379,7 @@ export const LibraryTools: React.FC<LibraryToolsProps> = ({ onAddLog, mp3Path, s
         <EmptyState text="Selecione a pasta MP3 e a pasta _Serato_ no topo da tela para usar as ferramentas de biblioteca." />
       )}
 
+      {mode === 'library' && (
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
         {/* Saúde */}
         <Card title="Saúde da biblioteca" icon={<Gauge className="w-4 h-4 text-serato-cyan" />} hint="leitura apenas">
@@ -444,7 +446,6 @@ export const LibraryTools: React.FC<LibraryToolsProps> = ({ onAddLog, mp3Path, s
             </div>
           )}
         </Card>
-      </div>
 
       {/* BPM / Tom */}
       <Card title="BPM e tonalidade (Camelot)" icon={<Sparkles className="w-4 h-4 text-serato-gold" />} hint="análise local de toda a biblioteca, sem internet">
@@ -523,6 +524,10 @@ export const LibraryTools: React.FC<LibraryToolsProps> = ({ onAddLog, mp3Path, s
         )}
       </Card>
 
+      </div>
+      )}
+
+      {mode === 'crates' && (
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
         {/* Crates: referências e M3U */}
         <Card title="Crates: referências e M3U" icon={<Layers className="w-4 h-4 text-serato-orange" />}>
@@ -631,8 +636,9 @@ export const LibraryTools: React.FC<LibraryToolsProps> = ({ onAddLog, mp3Path, s
           </div>
         </Card>
       </div>
+      )}
 
-      {/* Desfazer */}
+      {mode === 'library' && (
       <Card title="Desfazer alterações" icon={<Undo2 className="w-4 h-4 text-serato-muted" />} hint="journal unificado: Auto-Cue e análise">
         {ops.length === 0 ? (
           <EmptyState text="Nenhuma alteração registrada. Gravações de Hot Cues e de BPM/tom aparecem aqui e podem ser desfeitas." />
@@ -657,6 +663,7 @@ export const LibraryTools: React.FC<LibraryToolsProps> = ({ onAddLog, mp3Path, s
           </div>
         )}
       </Card>
+      )}
 
       <ConfirmModal
         isOpen={confirm.open}

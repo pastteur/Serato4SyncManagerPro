@@ -532,28 +532,139 @@ def _snapshot_audio_fingerprint(filepath: Path) -> str:
         return ""
 
 
+def _get_plan_signatures_db_path() -> Path:
+    """Retorna o caminho do banco SQLite de cache de assinaturas de faixas."""
+    env_p = os.environ.get("SERATO_PLAN_SIGNATURES_DB")
+    if env_p:
+        return Path(env_p)
+    return Path.home() / ".serato_plan_signatures.sqlite"
+
+
+def _load_cached_plan_signatures(paths: list) -> tuple:
+    """Consulta assinaturas em cache por (abs_path, size, mtime_ns). Retorna (hits_dict, missing_list, stat_map)."""
+    hits = {}
+    missing = []
+    stat_map = {}
+
+    for p in paths:
+        try:
+            st = p.stat()
+            abs_str = normalizar_nfc(str(p.resolve()))
+            mtime_ns = getattr(st, 'st_mtime_ns', int(st.st_mtime * 1e9))
+            stat_map[p] = (abs_str, st.st_size, mtime_ns)
+        except OSError:
+            stat_map[p] = None
+            missing.append(p)
+
+    db_path = _get_plan_signatures_db_path()
+    if not db_path.exists():
+        return hits, list(paths), stat_map
+
+    try:
+        conn = sqlite3.connect(str(db_path), timeout=5.0)
+        try:
+            rows = conn.execute("SELECT abs_path, size, mtime_ns, sha256 FROM plan_signatures").fetchall()
+            cached_map = {r[0]: (r[1], r[2], r[3]) for r in rows if r[3]}
+        finally:
+            conn.close()
+
+        for p in paths:
+            meta = stat_map.get(p)
+            if meta is None:
+                continue
+            abs_str, sz, mtime_ns = meta
+            entry = cached_map.get(abs_str)
+            if entry and entry[0] == sz and entry[1] == mtime_ns:
+                hits[p] = entry[2]
+            else:
+                missing.append(p)
+        return hits, missing, stat_map
+    except Exception:
+        return {}, list(paths), stat_map
+
+
+def _save_cached_plan_signatures(computed: dict, stat_map: dict):
+    """Persiste assinaturas recém-calculadas no banco SQLite de cache."""
+    if not computed:
+        return
+    db_path = _get_plan_signatures_db_path()
+    try:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path), timeout=5.0)
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS plan_signatures (
+                    abs_path TEXT PRIMARY KEY,
+                    size INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            now_iso = datetime.datetime.now().isoformat(timespec='seconds')
+            rows = []
+            for p, digest in computed.items():
+                meta = stat_map.get(p)
+                if meta and digest:
+                    abs_str, sz, mtime_ns = meta
+                    rows.append((abs_str, sz, mtime_ns, digest, now_iso))
+            if rows:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO plan_signatures (abs_path, size, mtime_ns, sha256, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    rows,
+                )
+                conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
 def _compute_sha256_batch(paths: list, fast_snapshot: bool = False, progress_label: str = None) -> dict:
-    """Calcula assinaturas SHA-256 em paralelo com controle de concorrência para discos externos."""
+    """Calcula assinaturas SHA-256 em paralelo com cache SQLite por (size, mtime_ns) para snapshots rápidos."""
     if not paths:
         return {}
     hash_fn = _snapshot_audio_fingerprint if fast_snapshot else _sha256_file
-    total = len(paths)
-    if total <= 16:
-        return {p: hash_fn(p) for p in paths}
 
-    is_external = any(str(p).startswith("/Volumes/") for p in paths[: min(5, total)])
-    max_workers = 2 if is_external else min(8, max(2, os.cpu_count() or 4))
     results = {}
-    last_log = time.monotonic()
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        for idx, (p, digest) in enumerate(zip(paths, pool.map(hash_fn, paths, chunksize=16)), start=1):
-            results[p] = digest
-            if progress_label and total >= 100 and (idx % 500 == 0 or idx == total):
-                now = time.monotonic()
-                if now - last_log >= 2.0 or idx == total:
-                    pct = int((idx / total) * 100)
-                    print(f"   ⏳ {progress_label}: {idx}/{total} faixas verificadas ({pct}%)...", flush=True)
-                    last_log = now
+    pending = list(paths)
+    stat_map = {}
+
+    if fast_snapshot:
+        hits, pending, stat_map = _load_cached_plan_signatures(paths)
+        results.update(hits)
+        if progress_label and hits and not pending:
+            print(f"   ⚡ {progress_label}: {len(hits)}/{len(paths)} faixas validadas via cache instantâneo!", flush=True)
+            return results
+        if progress_label and hits:
+            print(f"   ⚡ {progress_label}: {len(hits)} via cache, calculando {len(pending)} nova(s)/alterada(s)...", flush=True)
+
+    if not pending:
+        return results
+
+    total_pending = len(pending)
+    computed = {}
+    if total_pending <= 16:
+        for p in pending:
+            computed[p] = hash_fn(p)
+    else:
+        is_external = any(str(p).startswith("/Volumes/") for p in pending[: min(5, total_pending)])
+        max_workers = 2 if is_external else min(8, max(2, os.cpu_count() or 4))
+        last_log = time.monotonic()
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for idx, (p, digest) in enumerate(zip(pending, pool.map(hash_fn, pending, chunksize=16)), start=1):
+                computed[p] = digest
+                if progress_label and total_pending >= 100 and (idx % 500 == 0 or idx == total_pending):
+                    now = time.monotonic()
+                    if now - last_log >= 2.0 or idx == total_pending:
+                        pct = int((idx / total_pending) * 100)
+                        print(f"   ⏳ {progress_label}: {idx}/{total_pending} faixas verificadas ({pct}%)...", flush=True)
+                        last_log = now
+
+    if fast_snapshot and computed:
+        _save_cached_plan_signatures(computed, stat_map)
+
+    results.update(computed)
     return results
 
 
@@ -877,10 +988,13 @@ def sincronizar_biblioteca(mp3_dir_str: str, serato_dir_str: str, logs_dir_str: 
         mapa_crates_arvore = plan_obj.get("mapa_crates_arvore", {})
         relatorio_duplicados = plan_obj.get("relatorio_duplicados", [])
         lista_pref_final_from_plan = plan_obj.get("neworder_pref_list")
+        if isinstance(cache_anterior, dict) and cache_anterior:
+            novo_cache.update(cache_anterior)
         if isinstance(plan_obj.get("novo_cache"), dict):
             novo_cache.update(plan_obj["novo_cache"])
 
     if not executando_plano_imutavel:
+        cache_anterior = carregar_cache(cache_file, expected_lib=str(path_mp3))
         if not dry_run:
             crates_dir.mkdir(parents=True, exist_ok=True)
             path_logs.mkdir(parents=True, exist_ok=True)
@@ -889,7 +1003,6 @@ def sincronizar_biblioteca(mp3_dir_str: str, serato_dir_str: str, logs_dir_str: 
                 sync_journal_id = journal.record_sync_start(str(path_mp3), str(path_serato), dry_run=False)
             except Exception as e_j:
                 erros_gravacao.append(f"Falha ao iniciar registro no Journal: {e_j}")
-            cache_anterior = carregar_cache(cache_file, expected_lib=str(path_mp3))
 
         crates_fisicas_antigas = set()
         if crates_dir.exists():
@@ -1088,7 +1201,6 @@ def sincronizar_biblioteca(mp3_dir_str: str, serato_dir_str: str, logs_dir_str: 
 
                 dados_prev_cache = cache_anterior.get(chave_cache) if cache_anterior else None
                 cache_perfeito = (
-                    not dry_run and
                     dados_prev_cache is not None and
                     dados_prev_cache.get("sig") == sig_pasta and
                     dados_prev_cache.get("qtd") == qtd_arquivos and
@@ -1117,6 +1229,22 @@ def sincronizar_biblioteca(mp3_dir_str: str, serato_dir_str: str, logs_dir_str: 
                     faixas_finais_ordenadas.extend(novas_para_adicionar)
                 else:
                     faixas_finais_ordenadas = list(musicas_pasta_relativas)
+
+                if (
+                    crate_existe
+                    and crate_tamanho > 8
+                    and not faixas_adicionadas
+                    and not faixas_removidas
+                    and faixas_finais_ordenadas == faixas_antigas_ordenadas
+                ):
+                    novo_cache[chave_cache] = {
+                        "qtd": qtd_arquivos,
+                        "bytes": tamanho_total_pasta,
+                        "sig": sig_pasta,
+                        "crate_bytes": crate_tamanho,
+                    }
+                    crates_inalteradas += 1
+                    continue
 
                 planos_gravacao.append({
                     "caminho_crate": caminho_crate,

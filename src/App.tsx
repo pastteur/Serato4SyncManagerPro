@@ -17,19 +17,20 @@ import { LibraryTools } from './components/LibraryTools';
 import { LexiconSuite } from './components/LexiconSuite';
 import { PioneerExportModal } from './components/PioneerExportModal';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
+import { OrphanScannerPanel } from './components/OrphanScannerPanel';
 import { AudioPlayerBar, PlayingTrackInfo } from './components/AudioPlayerBar';
 import { LogEntry, SyncSummary } from './types';
-import { Terminal, Copy, FolderTree, BookOpen, Sparkles, Shield, Music, History, Activity, Target, Loader2, X, Library, Sun, Moon, Zap, BarChart3 } from 'lucide-react';
+import { Terminal, Copy, FolderTree, BookOpen, Sparkles, Shield, Music, History, Activity, Target, Loader2, X, Library, Sun, Moon, Zap, BarChart3, Layers, HardDrive } from 'lucide-react';
 
 
-type TabId = 'logs' | 'analytics' | 'duplicates' | 'tree' | 'library' | 'matcher' | 'soundSeal' | 'tagDoctor' | 'health' | 'autoCue' | 'backups' | 'lexiconSuite';
+type TabId = 'logs' | 'analytics' | 'duplicates' | 'library' | 'matcher' | 'soundSeal' | 'tagDoctor' | 'health' | 'autoCue' | 'backups' | 'lexiconSuite';
+type SyncSubTabId = 'terminal' | 'crates' | 'm3uSmart' | 'orphans';
 
 const TAB_META: Record<TabId, { label: string; subtitle: string; icon: React.ComponentType<{ className?: string }>; iconClass: string }> = {
-  logs: { label: 'Início & Sync', subtitle: 'Analisar e atualizar Serato', icon: Terminal, iconClass: 'text-emerald-400' },
+  logs: { label: 'Sync & Crates', subtitle: 'Analisar, ajustar crates, M3U, inteligentes e órfãos', icon: Terminal, iconClass: 'text-emerald-400' },
   analytics: { label: 'Gráficos & Resumo', subtitle: 'Gêneros, BPM, tons e mais tocadas', icon: BarChart3, iconClass: 'text-sky-400' },
-  tree: { label: 'Minhas Crates', subtitle: 'Organizar pastas e playlists', icon: FolderTree, iconClass: 'text-amber-400' },
   duplicates: { label: 'Músicas Repetidas', subtitle: 'Encontrar cópias duplicadas', icon: Copy, iconClass: 'text-rose-400' },
-  library: { label: 'Todas as Músicas', subtitle: 'Explorar, filtrar e ouvir faixas', icon: Library, iconClass: 'text-serato-cyan' },
+  library: { label: 'Todas as Músicas', subtitle: 'Saúde da biblioteca, novas faixas e desfazer', icon: Library, iconClass: 'text-serato-cyan' },
   matcher: { label: 'Trocar Arquivo', subtitle: 'Melhorar qualidade sem perder cues', icon: Music, iconClass: 'text-purple-400' },
   soundSeal: { label: 'Encontrar Perdidas', subtitle: 'Reconectar arquivos movidos', icon: Shield, iconClass: 'text-emerald-400' },
   lexiconSuite: { label: 'Exportar & USB', subtitle: 'Rekordbox, Traktor e pendrive', icon: Zap, iconClass: 'text-amber-400' },
@@ -40,7 +41,7 @@ const TAB_META: Record<TabId, { label: string; subtitle: string; icon: React.Com
 };
 
 const TAB_GROUPS: { label: string; tabs: TabId[] }[] = [
-  { label: 'Principal', tabs: ['logs', 'analytics', 'tree', 'duplicates'] },
+  { label: 'Principal', tabs: ['analytics', 'logs', 'duplicates'] },
   { label: 'Sua Biblioteca', tabs: ['library', 'soundSeal', 'matcher', 'lexiconSuite'] },
   { label: 'Limpeza & Áudio', tabs: ['tagDoctor', 'health', 'autoCue'] },
   { label: 'Segurança', tabs: ['backups'] },
@@ -83,7 +84,8 @@ export const App: React.FC = () => {
   const [summary, setSummary] = useState<SyncSummary | null>(null);
   const [approvedPlanId, setApprovedPlanId] = useState<string | null>(null);
   const [depWarnings, setDepWarnings] = useState<string[]>([]);
-  const [activeTab, setActiveTab] = useState<TabId>('logs');
+  const [activeTab, setActiveTab] = useState<TabId>('analytics');
+  const [syncSubTab, setSyncSubTab] = useState<SyncSubTabId>('terminal');
   const [isGuideOpen, setIsGuideOpen] = useState<boolean>(false);
   const [isPioneerModalOpen, setIsPioneerModalOpen] = useState<boolean>(false);
   const [seratoRunning, setSeratoRunning] = useState<boolean>(false);
@@ -659,9 +661,9 @@ export const App: React.FC = () => {
       if (!isNaN(num) && num >= 1 && num <= 9) {
         e.preventDefault();
         const tabKeys: TabId[] = [
+          'analytics',
           'logs',
           'duplicates',
-          'tree',
           'library',
           'matcher',
           'soundSeal',
@@ -728,8 +730,8 @@ export const App: React.FC = () => {
           />
         </div>
 
-        {/* Step 2: Controls & Metrics (Visible on Sync Tabs: Terminal, Duplicates, Crates Tree) */}
-        {['logs', 'duplicates', 'tree'].includes(activeTab) && (
+        {/* Step 2: Controls & Metrics (Exclusivo da aba dedicada Sync & Crates) */}
+        {activeTab === 'logs' && (
           <div className="shrink-0 animate-in fade-in duration-150">
             <SyncControls
               isRunning={isRunning}
@@ -798,7 +800,7 @@ export const App: React.FC = () => {
         )}
 
         {/* Notificador Slim quando Sincronização estiver rodando em segundo plano e usuário estiver em outra aba */}
-        {isRunning && !['logs', 'duplicates', 'tree'].includes(activeTab) && (
+        {isRunning && activeTab !== 'logs' && (
           <div className="bg-serato-cyan/15 border border-serato-cyan/50 px-3 py-1.5 rounded-lg flex items-center justify-between text-xs shrink-0 animate-pulse">
             <span className="flex items-center gap-2 text-serato-cyan font-bold">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-serato-cyan" />
@@ -907,12 +909,70 @@ export const App: React.FC = () => {
                 Serato 5 Ready • ⌘1–9
               </span>
             </div>
-            <div className={activeTab === 'logs' ? 'flex-1 min-h-0 flex flex-col h-full' : 'hidden'}>
-              <TerminalLogs
-                logs={logs}
-                onClear={() => setLogs([])}
-                isRunning={isRunning}
-              />
+            <div className={activeTab === 'logs' ? 'flex-1 min-h-0 flex flex-col h-full gap-2.5' : 'hidden'}>
+              {/* Sub-navegação consolidada de Sync & Crates */}
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0 border-b border-serato-cardBorder pb-2">
+                {([
+                  { id: 'terminal', label: 'Análise & Terminal', icon: Terminal },
+                  { id: 'crates', label: 'Minhas Crates', icon: FolderTree },
+                  { id: 'm3uSmart', label: 'M3U & Crates Inteligentes', icon: Layers },
+                  { id: 'orphans', label: 'Arquivos Órfãos', icon: HardDrive },
+                ] as { id: SyncSubTabId; label: string; icon: React.ComponentType<{ className?: string }> }[]).map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSyncSubTab(id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer border ${
+                      syncSubTab === id
+                        ? 'bg-serato-cyan/15 text-serato-cyan border-serato-cyan/40'
+                        : 'bg-serato-dark/60 text-serato-muted border-serato-cardBorder hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className={syncSubTab === 'terminal' ? 'flex-1 min-h-0 flex flex-col h-full' : 'hidden'}>
+                <TerminalLogs
+                  logs={logs}
+                  onClear={() => setLogs([])}
+                  isRunning={isRunning}
+                />
+              </div>
+
+              <div className={syncSubTab === 'crates' ? 'flex-1 min-h-0 flex flex-col h-full' : 'hidden'}>
+                <CrateTreePreview
+                  summary={summary}
+                  seratoPath={seratoPath}
+                  onOpenFileInFinder={handleOpenFileInFinder}
+                  onPlayTrack={(track) => setActivePlayingTrack(track)}
+                  onAddLog={addLog}
+                  onRefreshCrates={() => loadCratesLibrary()}
+                />
+              </div>
+
+              <div className={syncSubTab === 'm3uSmart' ? 'flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col' : 'hidden'}>
+                <LibraryTools
+                  mode="crates"
+                  onAddLog={addLog}
+                  mp3Path={mp3Path}
+                  seratoPath={seratoPath}
+                  onPlayTrack={(track) => setActivePlayingTrack(track)}
+                />
+              </div>
+
+              <div className={syncSubTab === 'orphans' ? 'flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col' : 'hidden'}>
+                <OrphanScannerPanel
+                  mp3Path={mp3Path}
+                  seratoPath={seratoPath}
+                  onAddLog={addLog}
+                  onOpenFileInFinder={handleOpenFileInFinder}
+                  onMoveToTrash={handleMoveToTrash}
+                  onPlayTrack={(track) => setActivePlayingTrack(track)}
+                />
+              </div>
             </div>
 
             <div className={activeTab === 'analytics' ? 'flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col' : 'hidden'}>
@@ -933,17 +993,6 @@ export const App: React.FC = () => {
                 onMoveToTrash={handleMoveToTrash}
                 onPlayTrack={(track) => setActivePlayingTrack(track)}
                 onAddLog={addLog}
-              />
-            </div>
-
-            <div className={activeTab === 'tree' ? 'flex-1 min-h-0 flex flex-col h-full' : 'hidden'}>
-              <CrateTreePreview
-                summary={summary}
-                seratoPath={seratoPath}
-                onOpenFileInFinder={handleOpenFileInFinder}
-                onPlayTrack={(track) => setActivePlayingTrack(track)}
-                onAddLog={addLog}
-                onRefreshCrates={() => loadCratesLibrary()}
               />
             </div>
 
@@ -998,6 +1047,7 @@ export const App: React.FC = () => {
 
             <div className={activeTab === 'library' ? 'flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col' : 'hidden'}>
               <LibraryTools
+                mode="library"
                 onAddLog={addLog}
                 mp3Path={mp3Path}
                 seratoPath={seratoPath}

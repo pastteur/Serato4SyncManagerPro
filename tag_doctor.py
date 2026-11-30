@@ -119,7 +119,9 @@ PALCOMP3_UPLOADERS = {
 TRAILING_BPM_KEY = re.compile(r'\s*\.\s*\d{2,3}(?:\.\d+)?\s*\.\s*[A-G][b#]?(?:m|maj|min)?\s*$', re.IGNORECASE)
 TRAILING_DOTS = re.compile(r'[\s\._]+$')
 TRAILING_PUNCT = re.compile(r'(?<=\s)[\._]+$|\.{2,}$|[\s_]+$')
-LEADING_TRACK_NUM = re.compile(r'^\d{1,3}(?:\s*[-–.]\s*|\s+)(?=[A-Za-zÀ-ÿ])')
+# Remove apenas numerações explícitas de faixa (ex: "01 - ", "11. ", "09) ", ou "01 " com zero à esquerda),
+# preservando nomes de artistas com números como "50 Cent", "20 Century Fox", "21 Savage", "2 Chainz".
+LEADING_TRACK_NUM = re.compile(r'^(?:\d{1,3}\s*[-–.)]\s*(?=[A-Za-zÀ-ÿ0-9])|0[1-9]\s+(?=[A-Za-zÀ-ÿ]))')
 
 TAG_CACHE_DB = Path.home() / ".serato_tag_cache.sqlite"
 SOUND_SEAL_DB = Path.home() / ".serato_sound_seals.sqlite"
@@ -669,8 +671,14 @@ def clean_track_name(filename_no_ext: str, rel_folder: str = "", existing_artist
         detected_bpm = bpm_isolated.group(1)
         text = re.sub(r'\s*\.\s*\d{2,3}(?:\.\d+)?\s*(?:\.|$)', ' ', text)
 
-    # 4. Remove numeração de faixa inicial se houver (ex: "01 - ", "11. ", "09 ")
-    text = LEADING_TRACK_NUM.sub('', text)
+    # 4. Remove numeração de faixa inicial se houver (ex: "01 - ", "11. ", "09 ", "09) ")
+    # Protege artistas que começam com número caso a tag ID3 existente confirme o prefixo numérico.
+    m_lead = LEADING_TRACK_NUM.match(text)
+    if m_lead:
+        lead_digits = re.match(r'^\d+', m_lead.group(0)).group(0)
+        ex_art_clean = (existing_artist or "").strip()
+        if not (ex_art_clean and re.match(rf'^{re.escape(lead_digits)}\b', ex_art_clean)):
+            text = text[m_lead.end():]
 
     # 5. Remove duplicação de parênteses/colchetes: ex (Single Version) (Single Version)
     text = re.sub(r'(\([^\)]+\))\s*\1', r'\1', text, flags=re.IGNORECASE)
