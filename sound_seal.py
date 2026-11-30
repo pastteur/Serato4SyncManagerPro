@@ -21,6 +21,7 @@ import sqlite3
 import hashlib
 import datetime
 import argparse
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -75,42 +76,9 @@ def get_db():
 
 
 def compute_audio_seal(filepath_str: str) -> str:
-    """
-    Calcula a impressão digital SHA-256 do fluxo de áudio puro,
-    ignorando cabeçalhos ID3v2 no início e tags ID3v1 no final.
-    """
-    try:
-        with open(filepath_str, 'rb') as f:
-            header = f.read(10)
-            start_offset = 0
-            if len(header) >= 10 and header[:3] == b'ID3':
-                # Synchsafe integer para tamanho do ID3v2
-                size = ((header[6] & 0x7F) << 21) | ((header[7] & 0x7F) << 14) | ((header[8] & 0x7F) << 7) | (header[9] & 0x7F)
-                start_offset = 10 + size
-                if header[5] & 0x10:
-                    start_offset += 10
-
-            f.seek(0, os.SEEK_END)
-            file_size = f.tell()
-            end_offset = file_size
-            if file_size > 128:
-                f.seek(file_size - 128)
-                if f.read(3) == b'TAG':
-                    end_offset -= 128
-
-            f.seek(start_offset)
-            hasher = hashlib.sha256()
-            bytes_to_read = max(0, end_offset - start_offset)
-            chunk_size = 65536
-            while bytes_to_read > 0:
-                chunk = f.read(min(bytes_to_read, chunk_size))
-                if not chunk:
-                    break
-                hasher.update(chunk)
-                bytes_to_read -= len(chunk)
-            return hasher.hexdigest()
-    except Exception:
-        return ""
+    """Calcula a impressão digital SHA-256 do fluxo de áudio puro via agregador audio_hash."""
+    from audio_hash import compute_pure_audio_sha256
+    return compute_pure_audio_sha256(filepath_str, strip_id3v1=True, empty_as_sha256=True)
 
 
 def get_track_metadata(filepath_str: str):
@@ -687,7 +655,12 @@ def scan_missing_and_relocate(serato_dir_str: str, mp3_dir_str: str, stream_json
 
     crate_files = []
     for sc_dir in subcrates_dirs:
-        crate_files.extend(list(sc_dir.glob("*.crate")))
+        crate_files.extend(
+            sorted(
+                f for f in sc_dir.glob("*.crate")
+                if f.is_file() and not f.name.startswith("._")
+            )
+        )
     total_crates = len(crate_files)
 
     for c_idx, crate_file in enumerate(crate_files, 1):
@@ -711,10 +684,10 @@ def scan_missing_and_relocate(serato_dir_str: str, mp3_dir_str: str, stream_json
                     break
                 size = int.from_bytes(content[p+4:p+8], byteorder='big')
                 raw_str = content[p+8:p+8+size]
-                rel_path = raw_str.decode('utf-16-be', errors='ignore').strip()
+                rel_path = unicodedata.normalize("NFC", raw_str.decode('utf-16-be', errors='ignore').strip())
                 idx = p + 8 + size
 
-                if rel_path in checked_paths:
+                if not rel_path or rel_path in checked_paths:
                     continue
                 checked_paths.add(rel_path)
 
@@ -745,7 +718,9 @@ def scan_missing_and_relocate(serato_dir_str: str, mp3_dir_str: str, stream_json
             try:
                 db_data = db_file.read_bytes()
                 pos = 72
-                while pos < len(db_data):
+                if len(db_data) >= 8 and db_data[:4] == b'vrsn':
+                    pos = 8 + int.from_bytes(db_data[4:8], byteorder='big')
+                while pos + 8 <= len(db_data):
                     tag = db_data[pos:pos+4]
                     if len(tag) < 4:
                         break
@@ -755,7 +730,7 @@ def scan_missing_and_relocate(serato_dir_str: str, mp3_dir_str: str, stream_json
                         p_idx = block.find(b'pfil')
                         if p_idx != -1 and p_idx + 8 <= len(block):
                             p_len = int.from_bytes(block[p_idx+4:p_idx+8], byteorder='big')
-                            rel_p = block[p_idx+8:p_idx+8+p_len].decode('utf-16-be', errors='ignore').strip()
+                            rel_p = unicodedata.normalize("NFC", block[p_idx+8:p_idx+8+p_len].decode('utf-16-be', errors='ignore').strip())
                             if rel_p and rel_p not in checked_paths:
                                 checked_paths.add(rel_p)
                                 resolved = resolve_serato_path(rel_p, mp3_base)
@@ -769,6 +744,8 @@ def scan_missing_and_relocate(serato_dir_str: str, mp3_dir_str: str, stream_json
             except Exception:
                 pass
             break
+
+    missing_tracks.sort(key=lambda item: (item["nome"].lower(), item["caminho_serato"].lower()))
 
     # Agora para cada faixa faltante, busca candidatos com score
     results = []
@@ -796,9 +773,18 @@ def scan_missing_and_relocate(serato_dir_str: str, mp3_dir_str: str, stream_json
                 in_trash_path = str(trash_file)
                 break
 
-        # 2. Busca no banco de Sound Seals pelo nome aproximado ou exato
-        cursor.execute("SELECT filepath, filename, filesize, bpm, key, duration, audio_seal FROM sound_seals WHERE filename LIKE ? LIMIT 5", (f"%{fname}%",))
+        # 2. Busca indexada exata primeiro; fallback para LIKE apenas se necessário
+        cursor.execute(
+            "SELECT filepath, filename, filesize, bpm, key, duration, audio_seal FROM sound_seals WHERE filename = ? LIMIT 5",
+            (fname,),
+        )
         matches = cursor.fetchall()
+        if not matches:
+            cursor.execute(
+                "SELECT filepath, filename, filesize, bpm, key, duration, audio_seal FROM sound_seals WHERE filename LIKE ? LIMIT 5",
+                (f"%{fname}%",),
+            )
+            matches = cursor.fetchall()
 
         for m in matches:
             m_path, m_name, m_size, m_bpm, m_key, m_dur, m_seal = m
@@ -1235,30 +1221,12 @@ def remove_from_database_v2(
     if not db_file.exists():
         return 0
     try:
+        from serato_binary import parse_database_v2_blocks
         data = db_file.read_bytes()
-        if len(data) < 72:
+        header, entries = parse_database_v2_blocks(data)
+        if not header or not entries:
             return 0
-        header = data[:72]
-        pos = 72
-        entries = []
-        total_entries = 0
-        while pos < len(data):
-            tag = data[pos:pos+4]
-            if len(tag) < 4:
-                break
-            length = int.from_bytes(data[pos+4:pos+8], byteorder='big')
-            block_end = pos + 8 + length
-            block = data[pos:block_end]
-
-            p_idx = block.find(b'pfil')
-            rel_p = ""
-            if p_idx != -1 and p_idx + 8 <= len(block):
-                p_len = int.from_bytes(block[p_idx+4:p_idx+8], byteorder='big')
-                rel_p = block[p_idx+8:p_idx+8+p_len].decode('utf-16-be', errors='ignore').strip()
-
-            entries.append((rel_p, block))
-            total_entries += 1
-            pos = block_end
+        total_entries = len(entries)
 
         kept_blocks = []
         removed = 0

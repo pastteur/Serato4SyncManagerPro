@@ -689,7 +689,9 @@ def camelot_compatibility_score(c1: str, c2: str) -> float:
 
 def generate_curated_set(serato_dir: str, crate_name: str, profile: str = "warmup",
                          max_tracks: int = 20, start_track: Optional[str] = None,
-                         dry_run: bool = False, exclude_incomplete: bool = False) -> Dict[str, Any]:
+                         dry_run: bool = False, exclude_incomplete: bool = False,
+                         selected_rel_paths: Optional[List[str]] = None,
+                         export_dir: str = "", copy_audio: bool = True) -> Dict[str, Any]:
     """
     Ghost Curator / Set Curator:
     Ordena faixas de forma harmônica com controle de BPM e curva de energia.
@@ -850,15 +852,25 @@ def generate_curated_set(serato_dir: str, crate_name: str, profile: str = "warmu
             curated.append(cand)
             current = cand
 
+    # Se o usuário enviou um subconjunto aprovado manualmente no modal, filtra a lista curada
+    if selected_rel_paths is not None and len(selected_rel_paths) > 0:
+        selected_set = set(selected_rel_paths)
+        curated = [c for c in curated if c["rel"] in selected_set]
+
     safe_target = f"[Set] {crate_name}".replace('/', '%%')
     new_crate_path = get_crate_path(subcrates, safe_target)
     final_rel_paths = [c["rel"] for c in curated]
     operacao_id = str(uuid.uuid4())
+    confianca_media = round(sum(float(c.get("confianca", 0.0)) for c in curated) / len(curated), 3) if curated else 0.0
 
     summary_tracks = [
         {
+            "posicao": idx + 1,
+            "titulo": c["filename"],
+            "arquivo": c["filename"],
             "nome": c["filename"],
             "caminho_rel": c["rel"],
+            "caminho_abs": c.get("abs_path", ""),
             "bpm": c["bpm"],
             "camelot": c["camelot"],
             "energy": c["energy"],
@@ -866,7 +878,7 @@ def generate_curated_set(serato_dir: str, crate_name: str, profile: str = "warmu
             "status_metadados": c["status_metadados"],
             "campos_ausentes": c["campos_ausentes"]
         }
-        for c in curated
+        for idx, c in enumerate(curated)
     ]
 
     # MODO PRÉVIA (DRY RUN)
@@ -875,14 +887,53 @@ def generate_curated_set(serato_dir: str, crate_name: str, profile: str = "warmu
             "sucesso": True,
             "dry_run": True,
             "operacao_id": operacao_id,
+            "crate_name": new_crate_path.stem,
             "crate_alvo": new_crate_path.stem,
             "caminho_crate": str(new_crate_path),
             "total_curated": len(curated),
             "total_origem": len(existentes),
+            "confianca_media": confianca_media,
             "faixas_incompletas": faixas_incompletas,
             "profile": profile,
             "mensagem": f"Prévia da crate [{new_crate_path.stem}] calculada com {len(curated)} faixas. Nenhuma alteração gravada.",
+            "sequencia": summary_tracks,
             "curated_tracks": summary_tracks
+        }
+
+    # EXPORTAÇÃO PARA PASTA (ÁREA DE TRABALHO OU PASTA ESCOLHIDA)
+    if export_dir and export_dir.strip():
+        import shutil
+        dest_root = Path(os.path.expanduser(export_dir.strip())).resolve()
+        set_folder_name = re.sub(r'[\\/:*?"<>|]+', '_', new_crate_path.stem).strip() or "Set_Curado"
+        dest_dir = dest_root / set_folder_name
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        m3u_lines = ["#EXTM3U", f"#PLAYLIST:{new_crate_path.stem}"]
+        copied_count = 0
+        for idx, c in enumerate(curated, 1):
+            src_abs = Path(c.get("abs_path", ""))
+            if not src_abs.exists():
+                continue
+            if copy_audio:
+                target_file = dest_dir / f"{idx:02d} - {src_abs.name}"
+                shutil.copy2(str(src_abs), str(target_file))
+                m3u_lines.append(target_file.name)
+                copied_count += 1
+            else:
+                m3u_lines.append(str(src_abs))
+        m3u_path = dest_dir / f"{set_folder_name}.m3u8"
+        m3u_path.write_text("\n".join(m3u_lines) + "\n", encoding="utf-8")
+        return {
+            "sucesso": True,
+            "operacao_id": operacao_id,
+            "crate_name": new_crate_path.stem,
+            "export_dir": str(dest_dir),
+            "m3u_file": str(m3u_path),
+            "total_curated": len(curated),
+            "copied_count": copied_count,
+            "confianca_media": confianca_media,
+            "mensagem": f"Set [{new_crate_path.stem}] exportado para {dest_dir} ({copied_count} arquivo(s) + playlist .m3u8).",
+            "sequencia": summary_tracks,
+            "curated_tracks": summary_tracks,
         }
 
     # EXECUÇÃO FÍSICA
@@ -898,8 +949,10 @@ def generate_curated_set(serato_dir: str, crate_name: str, profile: str = "warmu
         res["operacao_id"] = operacao_id
         res["crate_name"] = new_crate_path.stem
         res["total_curated"] = len(curated)
+        res["confianca_media"] = confianca_media
         res["faixas_incompletas"] = faixas_incompletas
         res["mensagem"] = f"Crate curada [{new_crate_path.stem}] gravada com {len(curated)} faixas (Perfil: {profile})."
+        res["sequencia"] = summary_tracks
         res["curated_tracks"] = summary_tracks
 
     return res
@@ -915,6 +968,9 @@ def main():
     parser.add_argument("--curate-set", action="store_true", help="Gera uma crate curada (Ghost Curator)")
     parser.add_argument("--commit", action="store_true", help="Executa a gravação física (por padrão gera apenas prévia dry-run)")
     parser.add_argument("--exclude-incomplete", action="store_true", help="Descarta faixas com análise incompleta")
+    parser.add_argument("--selected-paths-file", type=str, default="", help="JSON com lista de caminhos relativos aprovados")
+    parser.add_argument("--export-dir", type=str, default="", help="Pasta destino para exportar o set (Desktop ou outra)")
+    parser.add_argument("--no-copy-audio", action="store_true", help="Gera apenas .m3u8 sem copiar arquivos de áudio")
     parser.add_argument("--serato", type=str, default="", help="Diretório _Serato_")
     parser.add_argument("--crate", type=str, default="", help="Nome da Crate para curadoria")
     parser.add_argument("--profile", type=str, default="warmup", choices=["warmup", "peak", "rollercoaster", "harmonic"])
@@ -929,9 +985,17 @@ def main():
         if not args.serato or not args.crate:
             print(json.dumps({"sucesso": False, "erro": "--serato e --crate são obrigatórios para curadoria"}))
             sys.exit(1)
+        selected_paths = None
+        if args.selected_paths_file and Path(args.selected_paths_file).exists():
+            try:
+                selected_paths = json.loads(Path(args.selected_paths_file).read_text(encoding="utf-8"))
+            except Exception:
+                selected_paths = None
         res = generate_curated_set(args.serato, args.crate, profile=args.profile,
                                    max_tracks=args.max_tracks, start_track=args.start_track,
-                                   dry_run=not args.commit, exclude_incomplete=args.exclude_incomplete)
+                                   dry_run=not args.commit, exclude_incomplete=args.exclude_incomplete,
+                                   selected_rel_paths=selected_paths,
+                                   export_dir=args.export_dir, copy_audio=not args.no_copy_audio)
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(0)
 

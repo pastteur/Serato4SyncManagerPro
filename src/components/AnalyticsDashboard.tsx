@@ -225,6 +225,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       const resJson = await invoke<string>('export_html_report', {
         mp3Path,
         seratoPath: seratoPath || '',
+        healthJson: data ? JSON.stringify(data) : null,
       });
       const parsed = JSON.parse(resJson);
       if (parsed.sucesso && parsed.arquivo) {

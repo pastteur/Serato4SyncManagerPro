@@ -2520,6 +2520,13 @@ mod commands {
         run_py_json_with_timeout(app, script, args, 120)
     }
 
+    /// Versão assíncrona não-bloqueante de `run_py_json` usando `spawn_blocking` do Tauri.
+    async fn run_py_json_async(app: AppHandle, script: &'static str, args: Vec<String>) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || run_py_json(&app, script, &args))
+            .await
+            .map_err(|e| format!("Falha na thread de execução '{}': {}", script, e))?
+    }
+
     pub(crate) fn evaluate_python_json_output(
         script: &str,
         exit_code: Option<i32>,
@@ -2819,16 +2826,23 @@ mod commands {
     }
 
     #[tauri::command]
-    pub async fn export_html_report(app: AppHandle, mp3_path: String, serato_path: String) -> Result<String, String> {
+    pub async fn export_html_report(app: AppHandle, mp3_path: String, serato_path: String, health_json: Option<String>) -> Result<String, String> {
         tauri::async_runtime::spawn_blocking(move || {
-            run_py_json_with_timeout(
-                &app,
-                "library_tools.py",
-                &[
-                    "--export-html-report".into(), "--mp3".into(), mp3_path, "--serato".into(), serato_path,
-                ],
-                600,
-            )
+            let mut args: Vec<String> = vec![
+                "--export-html-report".into(), "--mp3".into(), mp3_path, "--serato".into(), serato_path,
+            ];
+            let mut _tmp_guard: Option<TempFileCleanup> = None;
+            if let Some(hj) = health_json {
+                if !hj.trim().is_empty() {
+                    let p = std::env::temp_dir().join(format!("health_report_{}.json", generate_operacao_id()));
+                    if std::fs::write(&p, hj).is_ok() {
+                        args.push("--health-json".into());
+                        args.push(p.to_string_lossy().to_string());
+                        _tmp_guard = Some(TempFileCleanup::new(p));
+                    }
+                }
+            }
+            run_py_json_with_timeout(&app, "library_tools.py", &args, 600)
         })
         .await
         .map_err(|e| format!("Falha na thread de relatório HTML: {}", e))?
@@ -2911,89 +2925,42 @@ mod commands {
 
     #[tauri::command]
     pub async fn get_sound_seal_status(app: AppHandle) -> Result<String, String> {
-        let mut cmd = find_python_cmd(Some(&app), "sound_seal.py")?;
-        cmd.arg("--status");
-
-        let output = cmd.output().map_err(|e| format!("Falha ao consultar status do Sound Seal: {}", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let result = stdout.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("{}").to_string();
-        if !output.status.success() || result.is_empty() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = if stderr.trim().is_empty() { "Execução falhou" } else { stderr.as_ref() };
-            return Err(format!("Erro ao consultar status do Sound Seal: {}", msg));
-        }
-        Ok(result)
+        run_py_json_async(app, "sound_seal.py", vec!["--status".into()]).await
     }
 
     #[tauri::command]
     pub async fn get_sound_seal_duplicates(app: AppHandle, strategy: Option<String>) -> Result<String, String> {
-        let mut cmd = find_python_cmd(Some(&app), "sound_seal.py")?;
-        cmd.arg("--duplicates");
+        let mut args: Vec<String> = vec!["--duplicates".into()];
         if let Some(s) = strategy {
-            cmd.arg("--strategy");
-            cmd.arg(s);
+            args.push("--strategy".into());
+            args.push(s);
         }
-
-        let output = cmd.output().map_err(|e| format!("Falha ao consultar duplicatas do Sound Seal: {}", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let result = stdout.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("{}").to_string();
-        if !output.status.success() || result.is_empty() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = if stderr.trim().is_empty() { "Execução falhou" } else { stderr.as_ref() };
-            return Err(format!("Erro ao consultar duplicatas do Sound Seal: {}", msg));
-        }
-        Ok(result)
+        run_py_json_async(app, "sound_seal.py", args).await
     }
 
     #[tauri::command]
     pub async fn set_sound_seal_master(app: AppHandle, audio_seal: String, filepath: String) -> Result<String, String> {
-        let mut cmd = find_python_cmd(Some(&app), "sound_seal.py")?;
-        cmd.arg("--set-master");
-        cmd.arg(&audio_seal);
-        cmd.arg(&filepath);
-
-        let output = cmd.output().map_err(|e| format!("Falha ao definir master do Sound Seal: {}", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let result = stdout.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("{}").to_string();
-        if !output.status.success() || result.is_empty() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = if stderr.trim().is_empty() { "Execução falhou" } else { stderr.as_ref() };
-            return Err(format!("Erro ao definir master do Sound Seal: {}", msg));
-        }
-        Ok(result)
+        run_py_json_async(
+            app,
+            "sound_seal.py",
+            vec!["--set-master".into(), audio_seal, filepath],
+        )
+        .await
     }
 
     #[tauri::command]
     pub async fn batch_set_sound_seal_masters(app: AppHandle, masters_json: String) -> Result<String, String> {
-        let mut cmd = find_python_cmd(Some(&app), "sound_seal.py")?;
-        cmd.arg("--batch-set-masters");
-        cmd.arg(&masters_json);
-
-        let output = cmd.output().map_err(|e| format!("Falha ao salvar masters em lote: {}", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let result = stdout.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("{}").to_string();
-        if !output.status.success() || result.is_empty() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = if stderr.trim().is_empty() { "Execução falhou" } else { stderr.as_ref() };
-            return Err(format!("Erro ao salvar masters em lote: {}", msg));
-        }
-        Ok(result)
+        run_py_json_async(
+            app,
+            "sound_seal.py",
+            vec!["--batch-set-masters".into(), masters_json],
+        )
+        .await
     }
 
     #[tauri::command]
     pub async fn clear_sound_seal_masters(app: AppHandle) -> Result<String, String> {
-        let mut cmd = find_python_cmd(Some(&app), "sound_seal.py")?;
-        cmd.arg("--clear-masters");
-
-        let output = cmd.output().map_err(|e| format!("Falha ao limpar preferências de master: {}", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let result = stdout.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("{}").to_string();
-        if !output.status.success() || result.is_empty() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let msg = if stderr.trim().is_empty() { "Execução falhou" } else { stderr.as_ref() };
-            return Err(format!("Erro ao limpar masters: {}", msg));
-        }
-        Ok(result)
+        run_py_json_async(app, "sound_seal.py", vec!["--clear-masters".into()]).await
     }
 
     #[tauri::command]
@@ -4388,9 +4355,13 @@ mod commands {
         start_track: Option<String>,
         commit: Option<bool>,
         exclude_incomplete: Option<bool>,
+        selected_paths: Option<Vec<String>>,
+        export_dir: Option<String>,
+        copy_audio: Option<bool>,
     ) -> Result<String, String> {
         let is_commit = commit.unwrap_or(false);
-        let _guard = if is_commit {
+        let has_export_dir = export_dir.as_ref().map(|d| !d.trim().is_empty()).unwrap_or(false);
+        let _guard = if is_commit && !has_export_dir {
             Some(bloqueio_serato_e_concorrencia(Some(&app), "gerar Crate curada no Serato")?)
         } else {
             None
@@ -4414,7 +4385,31 @@ mod commands {
                 args.push(st);
             }
         }
-        run_py_json(&app, "music_analysis.py", &args)
+        if let Some(ed) = export_dir {
+            if !ed.trim().is_empty() {
+                args.push("--export-dir".into());
+                args.push(ed);
+            }
+        }
+        if copy_audio == Some(false) {
+            args.push("--no-copy-audio".into());
+        }
+        let mut _tmp_guard: Option<TempFileCleanup> = None;
+        if let Some(sel) = selected_paths {
+            if !sel.is_empty() {
+                let p = std::env::temp_dir().join(format!("curator_sel_{}.json", generate_operacao_id()));
+                if let Ok(js) = serde_json::to_string(&sel) {
+                    if std::fs::write(&p, js).is_ok() {
+                        args.push("--selected-paths-file".into());
+                        args.push(p.to_string_lossy().to_string());
+                        _tmp_guard = Some(TempFileCleanup::new(p));
+                    }
+                }
+            }
+        }
+        let res = run_py_json_async(app, "music_analysis.py", args).await;
+        drop(_tmp_guard);
+        res
     }
 
     #[tauri::command]

@@ -7,6 +7,17 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          'icons-vendor': ['lucide-react'],
+          'tauri-vendor': ['@tauri-apps/api', '@tauri-apps/plugin-dialog'],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

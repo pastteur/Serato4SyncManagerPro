@@ -81,6 +81,9 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
   const [curatorPreview, setCuratorPreview] = useState<any | null>(null);
   const [excludeIncomplete, setExcludeIncomplete] = useState<boolean>(false);
   const [isCommittingCurator, setIsCommittingCurator] = useState<boolean>(false);
+  const [curatorSelectedPaths, setCuratorSelectedPaths] = useState<Set<string>>(new Set());
+  const [curatorActionMode, setCuratorActionMode] = useState<'crate' | 'desktop_copy' | 'folder_copy' | 'folder_m3u'>('crate');
+  const [curatorCustomDir, setCuratorCustomDir] = useState<string>('');
 
   // Listener do Progresso de Energia
   useEffect(() => {
@@ -288,6 +291,8 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
       });
       const data = JSON.parse(resJson);
       if (data.sucesso) {
+        const list = data.sequencia || data.curated_tracks || [];
+        setCuratorSelectedPaths(new Set(list.map((t: any) => t.caminho_rel).filter(Boolean)));
         setCuratorPreview(data);
         if (onAddLog) {
           onAddLog(`🔍 Ghost Curator: Prévia gerada com ${data.total_curated} faixas harmonizadas (Confiança média: ${Math.round((data.confianca_media || 0) * 100)}%). Aguardando aprovação.`);
@@ -302,11 +307,52 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
     }
   };
 
+  const handleSelectCuratorFolder = async () => {
+    if (!isTauri) return;
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: 'Selecionar Pasta de Destino do Set Curado'
+      });
+      if (selected && typeof selected === 'string') {
+        setCuratorCustomDir(selected);
+      }
+    } catch (e) {
+      console.error('Erro ao selecionar pasta:', e);
+    }
+  };
+
   // ETAPA 3 e 4: Aprovação e Execução no Botão AJUSTAR
   const handleCommitCuratedSet = async () => {
     if (!curatorPreview || !seratoPath || !curatorCrate.trim()) return;
+    if (curatorSelectedPaths.size === 0) {
+      alert('Selecione pelo menos 1 faixa para aplicar a ação.');
+      return;
+    }
+    let exportDir: string | null = null;
+    let copyAudio = true;
+    if (curatorActionMode === 'desktop_copy') {
+      exportDir = '~/Desktop';
+      copyAudio = true;
+    } else if (curatorActionMode === 'folder_copy' || curatorActionMode === 'folder_m3u') {
+      if (!curatorCustomDir.trim()) {
+        alert('Escolha a pasta de destino antes de continuar.');
+        return;
+      }
+      exportDir = curatorCustomDir.trim();
+      copyAudio = curatorActionMode === 'folder_copy';
+    }
+
     setIsCommittingCurator(true);
-    if (onAddLog) onAddLog(`💾 Gravando Crate curada aprovada [${curatorPreview.crate_name}] no Serato...`);
+    if (onAddLog) {
+      onAddLog(
+        exportDir
+          ? `💾 Exportando ${curatorSelectedPaths.size} faixa(s) do set [${curatorPreview.crate_name || curatorPreview.crate_alvo}] para ${exportDir}...`
+          : `💾 Gravando Crate curada aprovada [${curatorPreview.crate_name || curatorPreview.crate_alvo}] no Serato...`
+      );
+    }
 
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -317,18 +363,21 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
         maxTracks: curatorMaxTracks,
         startTrack: null,
         commit: true,
-        excludeIncomplete
+        excludeIncomplete,
+        selectedPaths: Array.from(curatorSelectedPaths),
+        exportDir,
+        copyAudio,
       });
       const data = JSON.parse(resJson);
       if (data.sucesso) {
         setCuratedResult(data);
         setCuratorPreview(null);
         if (onAddLog) {
-          onAddLog(`🎯 Ghost Curator concluído: Crate [${data.crate_name}] gravada fisicamente com sucesso!`);
+          onAddLog(`🎯 Ghost Curator concluído: ${data.mensagem || 'Sucesso!'}`);
         }
-        alert(data.mensagem || 'Crate curada gerada e gravada com sucesso no Serato!');
+        alert(data.mensagem || 'Operação concluída com sucesso!');
       } else {
-        alert(`Erro ao gravar Crate: ${data.erro || 'Falha na gravação'}`);
+        alert(`Erro ao aplicar Ghost Curator: ${data.erro || 'Falha na operação'}`);
       }
     } catch (e: any) {
       alert(`Erro ao gravar Ghost Curator: ${e}`);
@@ -849,40 +898,113 @@ export const LexiconSuite: React.FC<LexiconSuiteProps> = ({
                 </div>
               </div>
 
-              {curatorPreview.sequencia && curatorPreview.sequencia.length > 0 && (
-                <div className="space-y-1 pt-1">
-                  <span className="text-[11px] text-slate-400 uppercase tracking-wider font-semibold">
-                    Sequência Harmônica Proposta:
-                  </span>
-                  <div className="bg-slate-950 p-2 rounded border border-slate-800 font-mono text-[11px] text-slate-300 max-h-40 overflow-y-auto space-y-1">
-                    {curatorPreview.sequencia.map((item: any, idx: number) => (
-                      <div key={idx} className="flex items-center justify-between py-0.5 border-b border-slate-900 last:border-0">
-                        <span className="truncate max-w-[260px] text-slate-200">
-                          {item.posicao || idx + 1}. {item.titulo || item.arquivo}
-                        </span>
-                        <div className="flex items-center gap-1.5 shrink-0 text-[10px]">
-                          <span className="px-1 py-0.2 rounded bg-indigo-950 text-indigo-300 border border-indigo-800">
-                            {item.camelot || '?'}
-                          </span>
-                          <span className="px-1 py-0.2 rounded bg-slate-800 text-slate-300 font-bold">
-                            {item.bpm ? Math.round(item.bpm) : '?'} BPM
-                          </span>
-                          <span className="px-1 py-0.2 rounded bg-rose-950 text-rose-300">
-                            E{item.energy || 5}
-                          </span>
-                          <span className={`px-1 py-0.2 rounded ${item.confianca >= 0.8 ? 'text-emerald-400' : item.confianca >= 0.5 ? 'text-amber-400' : 'text-rose-400'}`}>
-                            {Math.round((item.confianca || 0) * 100)}%
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+              {(() => {
+                const tracksList = curatorPreview.sequencia || curatorPreview.curated_tracks || [];
+                const allSelected = tracksList.length > 0 && tracksList.every((t: any) => curatorSelectedPaths.has(t.caminho_rel));
+                return tracksList.length > 0 ? (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-slate-400 uppercase tracking-wider font-semibold">
+                        Sequência Harmônica ({curatorSelectedPaths.size}/{tracksList.length} selecionada(s)):
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (allSelected) {
+                            setCuratorSelectedPaths(new Set());
+                          } else {
+                            setCuratorSelectedPaths(new Set(tracksList.map((t: any) => t.caminho_rel).filter(Boolean)));
+                          }
+                        }}
+                        className="text-[11px] text-indigo-300 hover:text-indigo-200 underline cursor-pointer"
+                      >
+                        {allSelected ? 'Desmarcar Todas' : 'Selecionar Todas'}
+                      </button>
+                    </div>
+                    <div className="bg-slate-950 p-2 rounded border border-slate-800 font-mono text-[11px] text-slate-300 max-h-56 overflow-y-auto space-y-1">
+                      {tracksList.map((item: any, idx: number) => {
+                        const rel = item.caminho_rel;
+                        const checked = curatorSelectedPaths.has(rel);
+                        return (
+                          <label key={idx} className="flex items-center justify-between gap-2 py-1 border-b border-slate-900 last:border-0 cursor-pointer hover:bg-slate-900/60 px-1 rounded">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  setCuratorSelectedPaths(prev => {
+                                    const next = new Set(prev);
+                                    if (next.has(rel)) next.delete(rel);
+                                    else next.add(rel);
+                                    return next;
+                                  });
+                                }}
+                                className="rounded border-slate-700 bg-slate-900 text-indigo-500 cursor-pointer shrink-0"
+                              />
+                              <span className="truncate text-slate-200">
+                                {item.posicao || idx + 1}. {item.titulo || item.nome || item.arquivo}
+                              </span>
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0 text-[10px]">
+                              <span className="px-1 py-0.2 rounded bg-indigo-950 text-indigo-300 border border-indigo-800">
+                                {item.camelot || '?'}
+                              </span>
+                              <span className="px-1 py-0.2 rounded bg-slate-800 text-slate-300 font-bold">
+                                {item.bpm ? Math.round(item.bpm) : '?'} BPM
+                              </span>
+                              <span className="px-1 py-0.2 rounded bg-rose-950 text-rose-300">
+                                E{item.energy || 5}
+                              </span>
+                              <span className={`px-1 py-0.2 rounded ${item.confianca >= 0.8 ? 'text-emerald-400' : item.confianca >= 0.5 ? 'text-amber-400' : 'text-rose-400'}`}>
+                                {Math.round((item.confianca || 0) * 100)}%
+                              </span>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                ) : null;
+              })()}
+
+              {/* Destino / O que fazer com os arquivos */}
+              <div className="space-y-1.5 pt-1">
+                <label className="text-[11px] text-slate-400 uppercase tracking-wider font-semibold block">
+                  Ação / Destino dos Arquivos Aprovados:
+                </label>
+                <select
+                  value={curatorActionMode}
+                  onChange={(e) => setCuratorActionMode(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="crate">Gravar como Crate no Serato ([Set] ...)</option>
+                  <option value="desktop_copy">Salvar Músicas + Playlist (.m3u8) na Área de Trabalho</option>
+                  <option value="folder_copy">Copiar Músicas + Playlist (.m3u8) para outra pasta...</option>
+                  <option value="folder_m3u">Salvar apenas Playlist (.m3u8) em outra pasta...</option>
+                </select>
+                {(curatorActionMode === 'folder_copy' || curatorActionMode === 'folder_m3u') && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      readOnly
+                      value={curatorCustomDir}
+                      placeholder="Nenhuma pasta selecionada..."
+                      className="flex-1 px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-[11px] text-slate-300"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSelectCuratorFolder}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Escolher Pasta
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <div className="p-2 bg-emerald-950/40 border border-emerald-800/40 rounded text-[11px] text-emerald-400 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>A Crate física Serato só será gravada no disco após sua autorização explícita.</span>
+                <span>Somente as {curatorSelectedPaths.size} faixa(s) marcada(s) serão incluídas na ação escolhida.</span>
               </div>
             </div>
 

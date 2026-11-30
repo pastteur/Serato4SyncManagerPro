@@ -500,20 +500,35 @@ def _resolve_target_crate_paths(subcrates: Path, crate_name: str, target: str = 
     """
     Resolve os arquivos .crate alvo de uma operação.
     Quando target='master' (ou quando o nome informado representa um grupo Master sem arquivo .crate isolado),
-    inclui <master>.crate (se existir) e todas as subcrates <master>%%*.crate.
+    inclui <master>.crate (se existir) e todas as subcrates <master>%%*.crate, com fallback case-insensitive.
     """
+    if not subcrates.exists():
+        return []
     direct = get_crate_path(subcrates, crate_name)
     clean = direct.stem
+    clean_lower = clean.lower()
+    all_crates = sorted(
+        p for p in subcrates.glob("*.crate")
+        if p.is_file() and not p.name.startswith("._")
+    )
+
     if target == "master" or (not direct.exists() and "%%" not in clean):
         matches: List[Path] = []
-        if direct.exists():
+        if direct.exists() and not direct.name.startswith("._"):
             matches.append(direct)
-        prefix_pattern = f"{clean}%%*.crate"
-        for sub_path in sorted(subcrates.glob(prefix_pattern)):
-            if sub_path.is_file() and not sub_path.name.startswith("._") and sub_path not in matches:
+        prefix_lower = f"{clean_lower}%%"
+        for sub_path in all_crates:
+            stem_lower = sub_path.stem.lower()
+            if (stem_lower == clean_lower or stem_lower.startswith(prefix_lower)) and sub_path not in matches:
                 matches.append(sub_path)
         return matches
-    return [direct] if direct.exists() else []
+
+    if direct.exists() and not direct.name.startswith("._"):
+        return [direct]
+    for p in all_crates:
+        if p.stem.lower() == clean_lower:
+            return [p]
+    return []
 
 
 def sort_crate_tracks(serato_dir: str, crate_name: str, sort_mode: str = "az", target: str = "subcrate") -> Dict[str, Any]:

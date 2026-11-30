@@ -586,9 +586,28 @@ def library_health(mp3_folder, serato_dir=None):
     return resultado
 
 
-def generate_html_report(mp3_folder, serato_dir=None, out_html_path=None):
-    """Gera um relatório HTML executivo com design dark moderno de DJ e suporte a impressão/PDF."""
-    health = library_health(mp3_folder, serato_dir)
+def _render_bar_rows_html(entries, color="#00e5ff", limit=12):
+    if not entries:
+        return '<div style="color:#64748b;font-size:12px;">Sem dados disponíveis.</div>'
+    items = list(entries)[:limit]
+    max_val = max((v for _, v in items), default=1) or 1
+    rows = []
+    for label, count in items:
+        pct_bar = round((count / max_val) * 100, 1)
+        safe_label = str(label).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        rows.append(
+            f'<div class="progress-item" style="margin-bottom:10px;">'
+            f'<div class="progress-label"><span>{safe_label}</span>'
+            f'<span style="font-weight:700;color:{color};">{count:,}</span></div>'
+            f'<div class="bar-bg"><div class="bar-fill" style="width:{pct_bar}%;background:{color};"></div></div>'
+            f'</div>'
+        )
+    return "\n".join(rows)
+
+
+def generate_html_report(mp3_folder, serato_dir=None, out_html_path=None, health_data=None):
+    """Gera um relatório HTML executivo fiel aos dados exibidos no painel Gráficos & Resumo."""
+    health = health_data if isinstance(health_data, dict) and health_data.get("sucesso") else library_health(mp3_folder, serato_dir)
     data_hora = datetime.now().strftime("%d/%m/%Y às %H:%M:%S")
 
     total = health.get("total_faixas", 0)
@@ -597,18 +616,43 @@ def generate_html_report(mp3_folder, serato_dir=None, out_html_path=None):
     baixa_qual = health.get("baixa_qualidade", 0)
     sem_cues = health.get("sem_cues", 0)
     tamanho = health.get("tamanho_gb", 0)
+    total_hours = health.get("total_duration_hours", 0)
     crates_count = health.get("crates", 0)
+    total_allocs = health.get("total_crate_tracks", 0)
     quebradas = health.get("referencias_quebradas", 0)
+    limiar_kbps = health.get("limiar_kbps", 192)
 
     com_bpm = max(0, total - sem_bpm)
     com_tom = max(0, total - sem_tom)
     com_cues = max(0, total - sem_cues)
     alta_qual = max(0, total - baixa_qual)
 
-    pct_bpm = round((com_bpm / total) * 100, 1) if total > 0 else 0
-    pct_tom = round((com_tom / total) * 100, 1) if total > 0 else 0
-    pct_cues = round((com_cues / total) * 100, 1) if total > 0 else 0
-    pct_alta = round((alta_qual / total) * 100, 1) if total > 0 else 0
+    pct_bpm = round((com_bpm / total) * 100) if total > 0 else 0
+    pct_tom = round((com_tom / total) * 100) if total > 0 else 0
+    pct_cues = round((com_cues / total) * 100) if total > 0 else 0
+    pct_alta = round((alta_qual / total) * 100) if total > 0 else 0
+    health_score = round((pct_bpm + pct_tom + pct_cues + pct_alta) / 4) if total > 0 else 0
+
+    bpm_html = _render_bar_rows_html(list((health.get("bpm_ranges") or {}).items()), color="#00e5ff", limit=10)
+    key_entries = sorted((health.get("key_distribution") or {}).items(), key=lambda kv: kv[1], reverse=True)
+    keys_html = _render_bar_rows_html(key_entries, color="#ffd700", limit=12)
+    genre_entries = sorted((health.get("genre_distribution") or {}).items(), key=lambda kv: kv[1], reverse=True)
+    genres_html = _render_bar_rows_html(genre_entries, color="#10b981", limit=12)
+    bitrate_html = _render_bar_rows_html(list((health.get("bitrate_distribution") or {}).items()), color="#a855f7", limit=8)
+    format_html = _render_bar_rows_html(list((health.get("format_distribution") or {}).items()), color="#38bdf8", limit=8)
+    top_crates = [(c.get("nome", ""), c.get("faixas", 0)) for c in (health.get("top_crates") or [])]
+    crates_html = _render_bar_rows_html(top_crates, color="#f59e0b", limit=12)
+
+    pb = health.get("serato_playback") or {}
+    top_played = pb.get("top_played_tracks") or []
+    played_rows = ""
+    if top_played:
+        items_li = []
+        for idx, t in enumerate(top_played[:10], 1):
+            t_name = str(t.get("name") or t.get("title") or t.get("path") or "").replace("&", "&amp;").replace("<", "&lt;")
+            t_plays = t.get("plays", 0)
+            items_li.append(f'<div class="progress-label" style="border-bottom:1px solid #1e293b;padding:4px 0;"><span>{idx}. {t_name}</span><span style="color:#00e5ff;font-weight:700;">{t_plays}x</span></div>')
+        played_rows = f'<div class="section"><div class="section-title">Faixas Mais Tocadas no Serato</div>{"".join(items_li)}</div>'
 
     html = f"""<!DOCTYPE html>
 <html lang="pt-BR">
@@ -624,7 +668,7 @@ def generate_html_report(mp3_folder, serato_dir=None, out_html_path=None):
     padding: 32px;
     line-height: 1.5;
   }}
-  .container {{ max-width: 900px; margin: 0 auto; }}
+  .container {{ max-width: 960px; margin: 0 auto; }}
   header {{
     border-bottom: 1px solid #1e293b;
     padding-bottom: 24px;
@@ -637,6 +681,7 @@ def generate_html_report(mp3_folder, serato_dir=None, out_html_path=None):
   .badge {{ background: rgba(0, 229, 255, 0.15); color: #00e5ff; border: 1px solid rgba(0, 229, 255, 0.4); padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 700; }}
   .meta-sub {{ color: #94a3b8; font-size: 13px; margin-top: 4px; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 28px; }}
+  .two-col {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }}
   .card {{
     background: #131b2e;
     border: 1px solid #1e293b;
@@ -671,7 +716,7 @@ def generate_html_report(mp3_folder, serato_dir=None, out_html_path=None):
   }}
   @media print {{
     body {{ background: #fff; color: #000; }}
-    .card, .section {{ background: #f8fafc; border-color: #cbd5e1; }}
+    .card, .section {{ background: #f8fafc; border-color: #cbd5e1; page-break-inside: avoid; }}
     .card-value, h1, .section-title {{ color: #0f172a; }}
     .btn-print {{ display: none; }}
   }}
@@ -689,62 +734,59 @@ def generate_html_report(mp3_folder, serato_dir=None, out_html_path=None):
 
   <div class="grid">
     <div class="card">
-      <div class="card-title">Total de Músicas</div>
-      <div class="card-value" style="color: #00e5ff;">{total:,}</div>
-      <div class="card-desc">{tamanho} GB em disco</div>
+      <div class="card-title">Músicas</div>
+      <div class="card-value" style="color: #10b981;">{total:,}</div>
+      <div class="card-desc">{tamanho} GB ocupados • {total_hours}h de som</div>
     </div>
     <div class="card">
-      <div class="card-title">Crates Serato</div>
-      <div class="card-value" style="color: #ffd700;">{crates_count}</div>
-      <div class="card-desc">{quebradas} referências quebradas</div>
+      <div class="card-title">Playlists / Crates</div>
+      <div class="card-value" style="color: #00e5ff;">{crates_count:,}</div>
+      <div class="card-desc">{total_allocs:,} alocações • {quebradas} quebradas</div>
     </div>
     <div class="card">
-      <div class="card-title">Alta Fidelidade</div>
-      <div class="card-value" style="color: #10b981;">{pct_alta}%</div>
-      <div class="card-desc">{baixa_qual} faixas &lt; 192 kbps</div>
+      <div class="card-title">Saúde da Biblioteca</div>
+      <div class="card-value" style="color: #ffd700;">{health_score}%</div>
+      <div class="card-desc">BPM {pct_bpm}% • Tom {pct_tom}% • ≥{limiar_kbps}k {pct_alta}%</div>
     </div>
     <div class="card">
       <div class="card-title">Hot Cues Prontos</div>
       <div class="card-value" style="color: #a855f7;">{pct_cues}%</div>
-      <div class="card-desc">{com_cues} faixas com marcadores</div>
+      <div class="card-desc">{com_cues:,} faixas com marcadores</div>
     </div>
   </div>
 
   <div class="section">
     <div class="section-title">Índices de Prontidão para Apresentação ao Vivo</div>
-    
     <div class="progress-item">
-      <div class="progress-label">
-        <span>BPM Mapeado: {com_bpm} de {total}</span>
-        <span style="font-weight: 700; color: #00e5ff;">{pct_bpm}%</span>
-      </div>
+      <div class="progress-label"><span>BPM Mapeado: {com_bpm:,} de {total:,}</span><span style="font-weight: 700; color: #00e5ff;">{pct_bpm}%</span></div>
       <div class="bar-bg"><div class="bar-fill" style="width: {pct_bpm}%; background: #00e5ff;"></div></div>
     </div>
-
     <div class="progress-item">
-      <div class="progress-label">
-        <span>Tonalidade Camelot: {com_tom} de {total}</span>
-        <span style="font-weight: 700; color: #ffd700;">{pct_tom}%</span>
-      </div>
+      <div class="progress-label"><span>Tonalidade Camelot: {com_tom:,} de {total:,}</span><span style="font-weight: 700; color: #ffd700;">{pct_tom}%</span></div>
       <div class="bar-bg"><div class="bar-fill" style="width: {pct_tom}%; background: #ffd700;"></div></div>
     </div>
-
     <div class="progress-item">
-      <div class="progress-label">
-        <span>Hot Cues Serato Markers2: {com_cues} de {total}</span>
-        <span style="font-weight: 700; color: #a855f7;">{pct_cues}%</span>
-      </div>
+      <div class="progress-label"><span>Hot Cues Serato Markers2: {com_cues:,} de {total:,}</span><span style="font-weight: 700; color: #a855f7;">{pct_cues}%</span></div>
       <div class="bar-bg"><div class="bar-fill" style="width: {pct_cues}%; background: #a855f7;"></div></div>
     </div>
-
     <div class="progress-item">
-      <div class="progress-label">
-        <span>Qualidade de Áudio (&ge; 192 kbps): {alta_qual} de {total}</span>
-        <span style="font-weight: 700; color: #10b981;">{pct_alta}%</span>
-      </div>
+      <div class="progress-label"><span>Qualidade de Áudio (&ge; {limiar_kbps} kbps): {alta_qual:,} de {total:,}</span><span style="font-weight: 700; color: #10b981;">{pct_alta}%</span></div>
       <div class="bar-bg"><div class="bar-fill" style="width: {pct_alta}%; background: #10b981;"></div></div>
     </div>
   </div>
+
+  <div class="two-col">
+    <div class="section"><div class="section-title">Distribuição de BPM</div>{bpm_html}</div>
+    <div class="section"><div class="section-title">Top Tons Camelot</div>{keys_html}</div>
+  </div>
+
+  <div class="two-col">
+    <div class="section"><div class="section-title">Gêneros Musicais</div>{genres_html}</div>
+    <div class="section"><div class="section-title">Qualidade (Bitrate) & Formatos</div>{bitrate_html}<div style="margin-top:16px;">{format_html}</div></div>
+  </div>
+
+  <div class="section"><div class="section-title">Maiores Crates / Playlists</div>{crates_html}</div>
+  {played_rows}
 
   <div class="section">
     <div class="section-title">Diretórios Mapeados</div>
@@ -1005,6 +1047,7 @@ def main():
     parser.add_argument("--crate-name", type=str, default="", help="Nome da crate a criar")
     parser.add_argument("--health", action="store_true")
     parser.add_argument("--export-html-report", action="store_true", help="Gera dashboard executivo HTML da biblioteca")
+    parser.add_argument("--health-json", type=str, default="", help="Caminho para JSON de health já calculado")
     parser.add_argument("--smart-create", type=str, default="", help="JSON com nome e regras")
     parser.add_argument("--smart-dry-run", action="store_true")
     parser.add_argument("--smart-refresh", action="store_true")
@@ -1022,7 +1065,13 @@ def main():
     elif args.health:
         res = library_health(args.mp3, args.serato or None)
     elif args.export_html_report:
-        res = generate_html_report(args.mp3, args.serato or None, args.out or None)
+        health_payload = None
+        if args.health_json and Path(args.health_json).exists():
+            try:
+                health_payload = json.loads(Path(args.health_json).read_text(encoding="utf-8"))
+            except Exception:
+                health_payload = None
+        res = generate_html_report(args.mp3, args.serato or None, args.out or None, health_data=health_payload)
     elif args.smart_create:
         cfg = json.loads(args.smart_create)
         res = create_smart_crate(args.mp3, args.serato, cfg.get("nome", ""), cfg.get("regras", {}),

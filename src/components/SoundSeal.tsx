@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Shield, ShieldCheck, Sparkles, RefreshCw, AlertCircle, CheckCircle2, Search, ArrowRight, Music, Disc3, Folder, Trash2, Eye, CheckSquare, Square, Zap, RotateCcw, XCircle, Play } from 'lucide-react';
 import { ConfirmModal } from './ConfirmModal';
 import { PlayingTrackInfo } from './AudioPlayerBar';
+import { useTauriEvent } from '../hooks/useTauri';
 
 interface SoundSealProps {
   mp3Path: string;
@@ -170,57 +171,35 @@ export const SoundSeal: React.FC<SoundSealProps> = ({
     loadDuplicatesBySound();
   }, []);
 
-  // Listener para batch relink e varreduras em tempo real
-  useEffect(() => {
-    let unlistenProgress: (() => void) | undefined;
-    let unlistenFinished: (() => void) | undefined;
-    let unlistenSealScan: (() => void) | undefined;
-    let unlistenRelocateScan: (() => void) | undefined;
+  // Listeners para batch relink e varreduras em tempo real (com cleanup seguro)
+  useTauriEvent<any>('sound-seal-scan-progress', (payload) => {
+    setSealScanProgress(payload);
+  });
 
-    const setupListeners = async () => {
-      if (isTauri) {
-        const { listen } = await import('@tauri-apps/api/event');
-        unlistenSealScan = await listen<any>('sound-seal-scan-progress', (event) => {
-          setSealScanProgress(event.payload);
-        });
+  useTauriEvent<any>('relocate-scan-progress', (payload) => {
+    setRelocateScanProgress(payload);
+  });
 
-        unlistenRelocateScan = await listen<any>('relocate-scan-progress', (event) => {
-          setRelocateScanProgress(event.payload);
-        });
+  useTauriEvent<any>('sound-seal-relink-progress', (payload) => {
+    setRelinkProgress({
+      processados: payload.processados || 0,
+      total: payload.total || 0,
+      percentual: payload.percentual || 0,
+      atualizados: payload.atualizados || 0,
+      faixa_atual: payload.faixa_atual || '',
+    });
+  });
 
-        unlistenProgress = await listen<any>('sound-seal-relink-progress', (event) => {
-          const payload = event.payload;
-          setRelinkProgress({
-            processados: payload.processados || 0,
-            total: payload.total || 0,
-            percentual: payload.percentual || 0,
-            atualizados: payload.atualizados || 0,
-            faixa_atual: payload.faixa_atual || '',
-          });
-        });
-
-        unlistenFinished = await listen<any>('sound-seal-relink-finished', (event) => {
-          const payload = event.payload;
-          setIsRelinkingBatch(false);
-          setRelinkProgress(null);
-          if (payload.sucesso) {
-            onAddLog(`🎉 Relocalização concluída! ${payload.atualizados} faixas religadas com sucesso ao Serato.`);
-            handleScanRelocate();
-          } else {
-            onAddLog(`❌ Erro no lote de relocalização: ${payload.erro || 'Desconhecido'}`);
-          }
-        });
-      }
-    };
-
-    setupListeners();
-    return () => {
-      if (unlistenSealScan) unlistenSealScan();
-      if (unlistenRelocateScan) unlistenRelocateScan();
-      if (unlistenProgress) unlistenProgress();
-      if (unlistenFinished) unlistenFinished();
-    };
-  }, []);
+  useTauriEvent<any>('sound-seal-relink-finished', (payload) => {
+    setIsRelinkingBatch(false);
+    setRelinkProgress(null);
+    if (payload.sucesso) {
+      onAddLog(`🎉 Relocalização concluída! ${payload.atualizados} faixas religadas com sucesso ao Serato.`);
+      handleScanRelocate();
+    } else {
+      onAddLog(`❌ Erro no lote de relocalização: ${payload.erro || 'Desconhecido'}`);
+    }
+  });
 
   // Listas filtradas com busca e status em tempo real
   const filteredDuplicatesBySound = useMemo(() => {

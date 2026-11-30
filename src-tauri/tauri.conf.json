@@ -68,6 +68,9 @@
       "../taxonomy_cleaner.py": "taxonomy_cleaner.py",
       "../recipe_engine.py": "recipe_engine.py",
       "../deckwatch_monitor.py": "deckwatch_monitor.py",
+      "../sqlite_utils.py": "sqlite_utils.py",
+      "../audio_hash.py": "audio_hash.py",
+      "../serato_binary.py": "serato_binary.py",
       "../bin": "bin",
       "../tools": "tools",
       "../vendor": "vendor"

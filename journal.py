@@ -81,10 +81,18 @@ def calc_audio_tail_sha256(filepath: str) -> str:
     return h.hexdigest()
 
 
+_INITIALIZED_JOURNAL_PATHS = set()
+
+
 def get_journal_db():
     p = get_journal_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(p), timeout=15.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    key = str(p)
+    if key in _INITIALIZED_JOURNAL_PATHS:
+        return conn
     conn.execute("""
         CREATE TABLE IF NOT EXISTS operacoes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -135,6 +143,7 @@ def get_journal_db():
         except sqlite3.OperationalError:
             pass
     conn.commit()
+    _INITIALIZED_JOURNAL_PATHS.add(key)
     return conn
 
 

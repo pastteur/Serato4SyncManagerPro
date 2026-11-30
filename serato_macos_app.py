@@ -27,6 +27,7 @@ import uuid
 import base64
 import threading
 import time
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 # Garante flushing imediato de logs em stdout/stderr para captura em tempo real
@@ -134,46 +135,9 @@ def calcular_assinatura_pasta(arquivos_meta: list) -> str:
 
 
 def compute_quick_audio_hash(filepath: Path) -> str:
-    """
-    Calcula hash SHA-256 do conteúdo do arquivo para comprovação de duplicatas.
-    Ignora cabeçalho ID3v2 (início) e rodapé ID3v1 (últimos 128 bytes), de modo que
-    duas cópias do mesmo áudio com tags diferentes continuem batendo.
-    ATENÇÃO: o áudio não é decodificado, apenas os bytes são somados.
-    """
-    try:
-        with open(filepath, 'rb') as f:
-            header = f.read(10)
-            start_offset = 0
-            if len(header) == 10 and header[:3] == b'ID3':
-                tag_size = ((header[6] & 0x7F) << 21) | ((header[7] & 0x7F) << 14) | ((header[8] & 0x7F) << 7) | (header[9] & 0x7F)
-                start_offset = 10 + tag_size
-                # Rodapé ID3v2 (flag 0x10) ocupa mais 10 bytes
-                if header[5] & 0x10:
-                    start_offset += 10
-
-            f.seek(0, os.SEEK_END)
-            file_size = f.tell()
-            end_offset = file_size
-            if file_size > 128:
-                f.seek(file_size - 128)
-                if f.read(3) == b'TAG':
-                    end_offset -= 128
-
-            if end_offset <= start_offset:
-                return ""
-
-            h = hashlib.sha256()
-            f.seek(start_offset)
-            bytes_left = end_offset - start_offset
-            while bytes_left > 0:
-                chunk = f.read(min(bytes_left, 65536))
-                if not chunk:
-                    break
-                h.update(chunk)
-                bytes_left -= len(chunk)
-        return h.hexdigest()
-    except Exception:
-        return ""
+    """Calcula hash SHA-256 do fluxo de áudio puro via agregador audio_hash."""
+    from audio_hash import compute_pure_audio_sha256
+    return compute_pure_audio_sha256(filepath, strip_id3v1=True)
 
 
 def criar_tag_tlv(tag_str: str, valor_str: str) -> bytes:
@@ -500,36 +464,9 @@ _SNAPSHOT_SAMPLE_WINDOW = 65536      # 64 KB: amostras início + meio + fim (192
 
 
 def _snapshot_audio_fingerprint(filepath: Path) -> str:
-    """
-    Calcula assinatura SHA-256 rápida para validação de snapshot de plano imutável.
-    - Arquivos <= 256 KB: SHA-256 integral de todo o conteúdo.
-    - Arquivos > 256 KB: SHA-256 do tamanho exato + blocos de 64 KB do início, meio e fim,
-      evitando reler dezenas/centenas de GB em discos externos USB a cada Análise.
-    """
-    try:
-        with open(filepath, 'rb') as f:
-            size = os.fstat(f.fileno()).st_size
-            h = hashlib.sha256()
-            if size <= _SNAPSHOT_FULL_HASH_LIMIT:
-                while True:
-                    chunk = f.read(65536)
-                    if not chunk:
-                        break
-                    h.update(chunk)
-                return h.hexdigest()
-
-            h.update(b"SNAP2:")
-            h.update(struct.pack('>Q', size))
-            h.update(f.read(_SNAPSHOT_SAMPLE_WINDOW))
-            mid_offset = max(0, (size // 2) - (_SNAPSHOT_SAMPLE_WINDOW // 2))
-            f.seek(mid_offset)
-            h.update(f.read(_SNAPSHOT_SAMPLE_WINDOW))
-            tail_offset = max(0, size - _SNAPSHOT_SAMPLE_WINDOW)
-            f.seek(tail_offset)
-            h.update(f.read(_SNAPSHOT_SAMPLE_WINDOW))
-            return h.hexdigest()
-    except Exception:
-        return ""
+    """Calcula assinatura SHA-256 rápida para snapshot via agregador audio_hash."""
+    from audio_hash import calc_snapshot_fingerprint
+    return calc_snapshot_fingerprint(filepath)
 
 
 def _get_plan_signatures_db_path() -> Path:
@@ -540,6 +477,18 @@ def _get_plan_signatures_db_path() -> Path:
     return Path.home() / ".serato_plan_signatures.sqlite"
 
 
+def _ensure_plan_signatures_table(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS plan_signatures (
+            abs_path TEXT PRIMARY KEY,
+            size INTEGER NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+
 def _load_cached_plan_signatures(paths: list) -> tuple:
     """Consulta assinaturas em cache por (abs_path, size, mtime_ns). Retorna (hits_dict, missing_list, stat_map)."""
     hits = {}
@@ -548,8 +497,8 @@ def _load_cached_plan_signatures(paths: list) -> tuple:
 
     for p in paths:
         try:
-            st = p.stat()
-            abs_str = normalizar_nfc(str(p.resolve()))
+            st = os.stat(p)
+            abs_str = normalizar_nfc(os.path.abspath(str(p)))
             mtime_ns = getattr(st, 'st_mtime_ns', int(st.st_mtime * 1e9))
             stat_map[p] = (abs_str, st.st_size, mtime_ns)
         except OSError:
@@ -558,11 +507,12 @@ def _load_cached_plan_signatures(paths: list) -> tuple:
 
     db_path = _get_plan_signatures_db_path()
     if not db_path.exists():
-        return hits, list(paths), stat_map
+        return hits, [p for p in paths if stat_map.get(p) is not None] + missing, stat_map
 
     try:
         conn = sqlite3.connect(str(db_path), timeout=5.0)
         try:
+            _ensure_plan_signatures_table(conn)
             rows = conn.execute("SELECT abs_path, size, mtime_ns, sha256 FROM plan_signatures").fetchall()
             cached_map = {r[0]: (r[1], r[2], r[3]) for r in rows if r[3]}
         finally:
@@ -579,7 +529,8 @@ def _load_cached_plan_signatures(paths: list) -> tuple:
             else:
                 missing.append(p)
         return hits, missing, stat_map
-    except Exception:
+    except Exception as e_db:
+        print(f"   ⚠️ Aviso ao consultar cache SQLite de assinaturas: {e_db}", flush=True)
         return {}, list(paths), stat_map
 
 
@@ -592,15 +543,9 @@ def _save_cached_plan_signatures(computed: dict, stat_map: dict):
         db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(db_path), timeout=5.0)
         try:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS plan_signatures (
-                    abs_path TEXT PRIMARY KEY,
-                    size INTEGER NOT NULL,
-                    mtime_ns INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-            """)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            _ensure_plan_signatures_table(conn)
             now_iso = datetime.datetime.now().isoformat(timespec='seconds')
             rows = []
             for p, digest in computed.items():
@@ -616,8 +561,8 @@ def _save_cached_plan_signatures(computed: dict, stat_map: dict):
                 conn.commit()
         finally:
             conn.close()
-    except Exception:
-        pass
+    except Exception as e_db:
+        print(f"   ⚠️ Aviso ao salvar cache SQLite de assinaturas: {e_db}", flush=True)
 
 
 def _compute_sha256_batch(paths: list, fast_snapshot: bool = False, progress_label: str = None) -> dict:
@@ -1321,7 +1266,14 @@ def sincronizar_biblioteca(mp3_dir_str: str, serato_dir_str: str, logs_dir_str: 
     if not erros_gravacao and neworder_pre_check_file.exists():
         try:
             pref_check_bytes = neworder_pre_check_file.read_bytes()
-            parse_neworder_pref(pref_check_bytes, strict=True)
+            if len(pref_check_bytes) == 0 or not pref_check_bytes.strip(b"\x00"):
+                print(
+                    "\n⚠️ [AVISO neworder.pref] Arquivo neworder.pref vazio. "
+                    "O arquivo original será preservado intacto sem alterações.",
+                    flush=True,
+                )
+            else:
+                parse_neworder_pref(pref_check_bytes, strict=True)
         except Exception as e_pref_pre:
             err_pref_pre = (
                 f"neworder.pref inválido ou corrompido (arquivo original preservado, "
@@ -1581,10 +1533,14 @@ def sincronizar_biblioteca(mp3_dir_str: str, serato_dir_str: str, logs_dir_str: 
         try:
             pref_existed_before = True
             pref_orig_bytes = neworder_file.read_bytes()
-            h_p, ord_p, out_p = parse_neworder_pref(pref_orig_bytes, strict=True)
-            header_pref = h_p
-            ordem_existente = ord_p
-            outros_pref_blocos = out_p
+            if len(pref_orig_bytes) == 0 or not pref_orig_bytes.strip(b"\x00"):
+                pref_invalido = True
+                print("   ⚠️ [AVISO neworder.pref] Arquivo vazio preservado sem alteração.", flush=True)
+            else:
+                h_p, ord_p, out_p = parse_neworder_pref(pref_orig_bytes, strict=True)
+                header_pref = h_p
+                ordem_existente = ord_p
+                outros_pref_blocos = out_p
         except Exception as e_pref_parse:
             pref_invalido = True
             err_pref_parse = (
@@ -1704,7 +1660,7 @@ def sincronizar_biblioteca(mp3_dir_str: str, serato_dir_str: str, logs_dir_str: 
                 pass
     elif dry_run and not varredura_incompleta:
         for antiga in crates_para_deletar:
-            nome_amigavel = antiga.replace(".crate", "").replace("%%", " -> ")
+            nome_amigavel = antiga.replace(".crate", "").replace("%%", " -> ").replace("\x1b\x1b3a", ":")
             msg_del = f"🔍 [ANÁLISE] 🚨 Crate COMPLETA Deletada do HD: [{nome_amigavel}]"
             print(f"   {msg_del}", flush=True)
             movimentacoes_log.append(msg_del)

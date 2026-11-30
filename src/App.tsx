@@ -682,7 +682,7 @@ export const App: React.FC = () => {
   }, [isGuideOpen, isRunning, mp3Path, seratoPath, handleStartSync]);
 
   return (
-    <div className="flex flex-col h-screen bg-futuristic-deck text-slate-100 overflow-hidden font-sans select-none">
+    <div className="flex flex-col h-screen min-w-0 bg-futuristic-deck text-slate-100 overflow-hidden font-sans select-none">
       <Header
         isRunning={isRunning}
         mp3Path={mp3Path}
@@ -711,8 +711,8 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Main Container without Double Scrolling */}
-      <main className="flex-1 min-h-0 flex flex-col p-2 md:p-3 space-y-2 overflow-hidden">
+      {/* Main Container com rolagem segura em janelas menores */}
+      <main className="flex-1 min-h-0 min-w-0 flex flex-col p-2 md:p-3 space-y-2 overflow-y-auto overflow-x-auto">
         {/* Step 1: Path Selection (Compact & Fixed) */}
         <div className="shrink-0">
           <PathSelector
@@ -816,9 +816,9 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        <div className="flex-1 min-h-0 flex gap-3 overflow-hidden">
-          {/* Navegação lateral agrupada */}
-          <nav className="w-60 shrink-0 flex flex-col gap-3 overflow-y-auto p-2 rounded-2xl glass-panel border border-serato-cardBorder/80" aria-label="Seções do aplicativo">
+        <div className="flex-1 min-h-0 min-w-0 flex gap-2 md:gap-3 overflow-x-auto overflow-y-hidden">
+          {/* Navegação lateral agrupada responsiva */}
+          <nav className="w-44 sm:w-52 lg:w-60 shrink-0 flex flex-col gap-3 overflow-y-auto p-2 rounded-2xl glass-panel border border-serato-cardBorder/80" aria-label="Seções do aplicativo">
             {TAB_GROUPS.map(group => (
               <div key={group.label} className="space-y-1">
                 <div className="px-2.5 pb-0.5 text-[10px] font-mono font-bold uppercase tracking-widest text-serato-cyan/70">{group.label}</div>
@@ -887,7 +887,7 @@ export const App: React.FC = () => {
           </nav>
 
           {/* Conteúdo persistente das abas: montadas em background com 'hidden' para não interromper atividades */}
-          <div className="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col relative">
+          <div className="flex-1 min-w-0 min-h-0 overflow-x-auto overflow-y-hidden flex flex-col relative">
             {/* Barra contextual do módulo ativo */}
             <div className="mb-2 px-3.5 py-2 rounded-xl glass-panel border border-serato-cardBorder/80 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
