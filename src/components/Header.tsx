@@ -81,12 +81,12 @@ export const Header: React.FC<HeaderProps> = ({ isRunning, seratoPath }) => {
             <h1 className="text-sm md:text-base font-extrabold tracking-tight text-white flex items-center gap-1.5 font-sans whitespace-nowrap">
               SERATO 5 <span className="text-serato-cyan">SYNC MANAGER PRO</span>
             </h1>
-            <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-serato-cyan/10 text-serato-cyan border border-serato-cyan/30 font-bold whitespace-nowrap">
-              v5.0 Engine
+            <span className="text-[10px] font-mono uppercase text-serato-cyan/80 font-semibold whitespace-nowrap">
+              v5.0
             </span>
           </div>
           <p className="text-[11px] text-serato-muted truncate hidden sm:block">
-            Motor de Sincronização Inteligente • Apple Silicon • Serato DJ Pro 5
+            Apple Silicon • Serato DJ Pro 5 • SQLite Blindado
           </p>
         </div>
       </div>
@@ -154,25 +154,17 @@ export const Header: React.FC<HeaderProps> = ({ isRunning, seratoPath }) => {
 
       </div>
 
-      {/* Lado Direito: Badges do Sistema & Esteira de Utilidades */}
-      <div className="flex flex-wrap items-center gap-2 shrink-0">
-        <div className="hidden xl:flex items-center space-x-1.5 text-[11px] text-slate-400 bg-serato-card px-2.5 py-1.5 rounded-lg border border-serato-cardBorder font-sans whitespace-nowrap">
-          <Cpu className="w-3.5 h-3.5 text-serato-cyan" />
-          <span>macOS Tahoe / Silicon</span>
-        </div>
+      {/* Lado Direito: Ação Única Clara */}
+      <div className="flex items-center gap-2 shrink-0">
         <button
           type="button"
           onClick={() => setIsV4ModalOpen(true)}
-          className="flex items-center space-x-1.5 text-[11px] text-serato-cyan bg-serato-cyan/10 hover:bg-serato-cyan/20 px-2.5 py-1.5 rounded-lg border border-serato-cyan/40 font-sans font-semibold transition cursor-pointer shadow-glow-cyan whitespace-nowrap"
+          className="flex items-center space-x-1.5 text-xs text-slate-950 bg-serato-cyan hover:bg-cyan-300 px-3 py-1.5 rounded-lg font-sans font-bold transition cursor-pointer shadow-md shadow-cyan-500/20 whitespace-nowrap"
           title="Inspeciona a integridade física, bancos de streaming e status de migração SQLite do Serato 5"
         >
-          <Database className="w-3.5 h-3.5 text-serato-cyan" />
-          <span>Serato 5 Doctor</span>
+          <Database className="w-3.5 h-3.5" />
+          <span>Diagnóstico Serato 5</span>
         </button>
-        <div className="hidden md:flex items-center space-x-1.5 text-[11px] text-serato-neonGreen bg-serato-neonGreen/10 px-2.5 py-1.5 rounded-lg border border-serato-neonGreen/30 font-sans font-semibold whitespace-nowrap">
-          <ShieldCheck className="w-3.5 h-3.5 text-serato-neonGreen" />
-          <span>SQLite Blindado</span>
-        </div>
       </div>
 
       <SeratoV4AuditModal

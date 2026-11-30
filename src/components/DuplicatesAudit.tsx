@@ -629,78 +629,56 @@ export const DuplicatesAudit: React.FC<DuplicatesAuditProps> = ({
 
   return (
     <div className="bg-serato-dark border border-serato-cardBorder rounded-xl p-4 shadow-2xl flex flex-col h-full flex-1 overflow-hidden min-h-0 space-y-3">
-      {/* Header and Actions Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pb-2.5 border-b border-serato-cardBorder shrink-0">
+      {/* Header Limpo e Orientado à Ação */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-serato-cardBorder shrink-0">
         <div>
           <h3 className="text-sm font-bold text-white flex items-center gap-2">
             <Copy className="w-4 h-4 text-serato-orange" />
-            <span>Auditoria Detalhada de Faixas Duplicadas</span>
-            <span className="text-xs bg-serato-orange/15 text-serato-orange px-2 py-0.5 rounded-full border border-serato-orange/30 font-mono">
-              {activeDuplicates.length} cópias redundantes
-            </span>
-            {customDuplicates !== null && (
-              <span className="text-xs bg-purple-950/60 text-purple-300 px-2 py-0.5 rounded-full border border-purple-700/50 font-mono flex items-center gap-1">
-                <Layers className="w-3 h-3 text-purple-400" />
-                Modo Lateral Multi-Pastas
-              </span>
-            )}
-            {deletedIds.size > 0 && (
-              <span className="text-xs bg-emerald-950/60 text-emerald-400 px-2 py-0.5 rounded-full border border-emerald-700/40 font-mono flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" />
-                {deletedIds.size} movidas para lixeira
-              </span>
-            )}
+            <span>Músicas Repetidas</span>
           </h3>
-          <p className="text-[11px] text-serato-muted">
-            {customDuplicates !== null
-              ? 'Resultado da análise lateral cruzada entre múltiplas pastas e discos externos com proteção de metadados.'
-              : 'Revise as faixas repetidas e exclua apenas as cópias para economizar espaço sem perder metadados do Serato.'}
+          <p className="text-xs text-slate-400 mt-0.5">
+            {activeDuplicates.length} cópia(s) repetida(s) encontrada(s)
+            {deletedIds.size > 0 ? ` • ${deletedIds.size} movida(s) para a Lixeira` : ''}
+            {multiScanStats ? ` • ${multiScanStats.totalArquivos.toLocaleString()} faixas verificadas` : ''}
           </p>
         </div>
 
-        <div className="flex items-center space-x-2">
-          {/* Botão de alternar o painel multi-pastas */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setShowMultiScanner(prev => !prev)}
-            className={`text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition flex items-center gap-1.5 cursor-pointer ${
-              showMultiScanner
-                ? 'bg-purple-950/60 text-purple-200 border-purple-700/60 shadow-sm'
-                : 'bg-serato-card hover:bg-slate-700 text-slate-200 border-serato-cardBorder'
-            }`}
-            title="Configurar múltiplas pastas para varredura lateral cruzada"
+            className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center gap-1.5 cursor-pointer"
+            title="Escolher ou adicionar pastas para buscar músicas repetidas"
           >
-            <Layers className="w-3.5 h-3.5 text-purple-400" />
-            <span>Varredura Multi-Pastas</span>
+            <Layers className="w-3.5 h-3.5 text-serato-cyan" />
+            <span>{showMultiScanner ? 'Ocultar Pastas' : 'Escolher Pastas'}</span>
             {showMultiScanner ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
           </button>
 
-          {/* Botão Voltar para Sincronização Padrão */}
           {customDuplicates !== null && (
             <button
               type="button"
               onClick={handleRestoreDefaultSync}
-              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-serato-card hover:bg-slate-700 text-slate-300 border border-serato-cardBorder transition flex items-center gap-1.5 cursor-pointer"
+              className="text-xs font-medium px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition flex items-center gap-1.5 cursor-pointer"
               title="Voltar para os resultados da sincronização inicial"
             >
-              <RefreshCw className="w-3.5 h-3.5 text-serato-cyan" />
-              <span>Restaurar Original</span>
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Voltar</span>
             </button>
           )}
 
-          {/* Botão de Exclusão em Lote */}
           {selectedBatchIds.size > 0 && (
             <button
               type="button"
               onClick={handleBatchTrash}
               disabled={isBatchDeleting}
-              className="text-xs font-bold px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-900/40 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="text-xs font-bold px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white shadow-md transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>
                 {isBatchDeleting
                   ? `Excluindo (${batchProgress?.current}/${batchProgress?.total})...`
-                  : `🗑️ Mover ${selectedBatchIds.size} para Lixeira`}
+                  : `Mover ${selectedBatchIds.size} para Lixeira`}
               </span>
             </button>
           )}
@@ -709,47 +687,39 @@ export const DuplicatesAudit: React.FC<DuplicatesAuditProps> = ({
             type="button"
             onClick={handleExportCsv}
             disabled={activeDuplicates.length === 0 || isExportingCsv}
-            className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-serato-gold/10 hover:bg-serato-gold/20 text-serato-gold border border-serato-gold/30 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-            title="Exportar todas as faixas duplicadas para arquivo CSV formatado com ponto e vírgula (;)"
+            className="text-xs font-medium px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+            title="Exportar lista para CSV"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>{isExportingCsv ? 'Exportando CSV...' : 'Exportar CSV (;)'}</span>
+            <span>{isExportingCsv ? 'Exportando...' : 'CSV'}</span>
           </button>
 
           {exportSuccessMsg && (
-            <span className="text-[11px] text-emerald-300 font-mono flex items-center gap-1 bg-emerald-950/60 border border-emerald-700/60 px-2 py-1 rounded-md animate-in fade-in">
-              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-              <span>{exportSuccessMsg}</span>
+            <span className="text-[11px] text-emerald-300 font-mono">
+              {exportSuccessMsg}
             </span>
           )}
 
           <button
             type="button"
             onClick={onOpenLogsFolder}
-            className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-serato-card hover:bg-slate-700 text-slate-200 border border-serato-cardBorder transition flex items-center gap-1.5 cursor-pointer"
+            className="text-xs font-medium px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition flex items-center gap-1.5 cursor-pointer"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-serato-cyan" />
-            <span>Pasta de Logs</span>
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>Logs</span>
           </button>
         </div>
       </div>
 
-      {/* PAINEL DE VARREDURA LATERAL MULTI-PASTAS */}
+      {/* PAINEL DE PASTAS SIMPLIFICADO */}
       {showMultiScanner && (
-        <div className="bg-purple-950/20 border border-purple-800/40 rounded-xl p-3.5 space-y-3 shrink-0 shadow-inner">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-2 border-b border-purple-800/30">
-            <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-purple-400" />
-              <h4 className="text-xs font-bold text-white uppercase tracking-wider">
-                Análise Lateral Cruzada Multi-Pastas (Cross-Folders)
-              </h4>
-              <span className="text-[10px] bg-emerald-950/80 text-emerald-300 px-2 py-0.5 rounded border border-emerald-700/60 font-mono flex items-center gap-1">
-                <ShieldCheck className="w-3 h-3" />
-                Sound Seal SHA-256 Puro
-              </span>
-            </div>
-            <p className="text-[11px] text-purple-300/80">
-              Adicione pastas de qualquer local (Mac, Pen-drive, HD Externo). O motor cruza todas as faixas entre si.
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3 shrink-0">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            <h4 className="text-xs font-bold text-slate-200">
+              Pastas incluídas na busca de duplicadas
+            </h4>
+            <p className="text-[11px] text-slate-400">
+              Compara músicas pelo áudio real, mantendo a melhor cópia segura.
             </p>
           </div>
 

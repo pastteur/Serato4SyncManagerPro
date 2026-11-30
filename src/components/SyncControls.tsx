@@ -1,5 +1,5 @@
 import React from 'react';
-import { Zap, Loader2, Music, CheckCircle2, Copy, Shield, FileSpreadsheet, Search, Download } from 'lucide-react';
+import { Zap, Loader2, FileSpreadsheet, Search, Download, ArrowRight } from 'lucide-react';
 import { SyncSummary } from '../types';
 
 interface SyncControlsProps {
@@ -26,146 +26,134 @@ export const SyncControls: React.FC<SyncControlsProps> = ({
   onExportReport
 }) => {
   return (
-    <div className="bg-serato-card border border-serato-cardBorder rounded-xl p-3.5 shadow-lg flex flex-col md:flex-row items-center justify-between gap-3 shrink-0">
-      {/* Metrics Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full md:w-auto flex-1">
-        <div className="bg-serato-dark/80 border border-serato-cardBorder p-2 rounded-lg flex items-center space-x-2">
-          <div className="p-1.5 rounded bg-serato-cyan/10 text-serato-cyan border border-serato-cyan/20">
-            <Music className="w-3.5 h-3.5" />
-          </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-serato-muted">Total Mapeado</div>
-            <div className="text-sm font-bold text-white font-mono leading-tight">
-              {summary ? summary.total_faixas.toLocaleString() : '---'}
-            </div>
+    <div className="bg-serato-card/80 border border-serato-cardBorder rounded-xl px-4 py-3 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0">
+      {/* Resumo Numérico Limpo (Somente Leitura — sem aparência de botões) */}
+      <div className="flex flex-wrap items-center gap-4 md:gap-6 text-xs">
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Músicas Mapeadas</div>
+          <div className="text-base font-bold text-white font-mono">
+            {summary ? summary.total_faixas.toLocaleString() : '—'}
           </div>
         </div>
-
-        <div className="bg-serato-dark/80 border border-serato-cardBorder p-2 rounded-lg flex items-center space-x-2">
-          <div className="p-1.5 rounded bg-serato-neonGreen/10 text-serato-neonGreen border border-serato-neonGreen/20">
-            <CheckCircle2 className="w-3.5 h-3.5" />
+        <div className="h-7 w-px bg-slate-800 hidden sm:block" />
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+            {summary?.dry_run ? 'A Atualizar' : 'Atualizadas'}
           </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-serato-muted">
-              {summary?.dry_run ? 'A Gravar' : 'Regravadas'}
-            </div>
-            <div className="text-sm font-bold text-serato-neonGreen font-mono leading-tight">
-              {summary ? summary.crates_gravadas : '---'}
-            </div>
+          <div className="text-base font-bold text-emerald-400 font-mono">
+            {summary ? summary.crates_gravadas : '—'}
           </div>
         </div>
-
-        <div className="bg-serato-dark/80 border border-serato-cardBorder p-2 rounded-lg flex items-center space-x-2">
-          <div className="p-1.5 rounded bg-serato-gold/10 text-serato-gold border border-serato-gold/20">
-            <Shield className="w-3.5 h-3.5" />
-          </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-serato-muted">Poupadas Cache</div>
-            <div className="text-sm font-bold text-serato-gold font-mono leading-tight">
-              {summary ? summary.crates_inalteradas : '---'}
-            </div>
+        <div className="h-7 w-px bg-slate-800 hidden sm:block" />
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Sem Alteração</div>
+          <div className="text-base font-bold text-slate-300 font-mono">
+            {summary ? summary.crates_inalteradas : '—'}
           </div>
         </div>
-
-        <div className="bg-serato-dark/80 border border-serato-cardBorder p-2 rounded-lg flex items-center space-x-2">
-          <div className="p-1.5 rounded bg-serato-orange/10 text-serato-orange border border-serato-orange/20">
-            <Copy className="w-3.5 h-3.5" />
-          </div>
-          <div>
-            <div className="text-[10px] uppercase font-semibold text-serato-muted">Duplicados</div>
-            <div className="text-sm font-bold text-serato-orange font-mono leading-tight">
-              {summary ? summary.total_duplicados : '---'}
-            </div>
+        <div className="h-7 w-px bg-slate-800 hidden sm:block" />
+        <div>
+          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Duplicadas</div>
+          <div className={`text-base font-bold font-mono ${(summary?.total_duplicados || 0) > 0 ? 'text-amber-400' : 'text-slate-400'}`}>
+            {summary ? summary.total_duplicados : '—'}
           </div>
         </div>
       </div>
 
-      {/* Action CTA with Dry-Run & Sync Buttons */}
-      <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto justify-end">
-        <label className="flex items-center gap-1.5 text-xs text-serato-muted cursor-pointer select-none mr-1">
-          <input
-            type="checkbox"
-            checked={exportCsv}
-            onChange={(e) => setExportCsv(e.target.checked)}
-            disabled={isRunning}
-            className="rounded bg-serato-dark border-serato-cardBorder text-serato-cyan focus:ring-0 focus:ring-offset-0 cursor-pointer"
-          />
-          <FileSpreadsheet className="w-3.5 h-3.5 text-serato-gold" />
-          <span>Salvar CSV</span>
-        </label>
+      {/* Fluxo Guiado: Passo 1 -> Passo 2 + Opções Secundárias */}
+      <div className="flex flex-wrap items-center gap-2.5 justify-end">
+        <div className="flex items-center gap-3 mr-2 text-xs text-slate-400">
+          <label className="flex items-center gap-1.5 cursor-pointer select-none hover:text-slate-200 transition">
+            <input
+              type="checkbox"
+              checked={exportCsv}
+              onChange={(e) => setExportCsv(e.target.checked)}
+              disabled={isRunning}
+              className="rounded bg-serato-dark border-slate-700 text-serato-cyan focus:ring-0 cursor-pointer"
+            />
+            <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400" />
+            <span>CSV</span>
+          </label>
 
-        {summary && onExportReport && (
-          <button
-            type="button"
-            onClick={onExportReport}
-            disabled={isRunning}
-            className="px-2.5 py-1.5 rounded-lg font-medium text-xs tracking-wide transition-all shadow border flex items-center justify-center gap-1.5 cursor-pointer bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700 hover:border-slate-600"
-            title="Exportar dados consolidados de diagnóstico e crates em JSON"
-          >
-            <Download className="w-3.5 h-3.5 text-serato-cyan" />
-            <span>Exportar Diagnóstico</span>
-          </button>
-        )}
+          {summary && onExportReport && (
+            <button
+              type="button"
+              onClick={onExportReport}
+              disabled={isRunning}
+              className="text-slate-300 hover:text-white underline underline-offset-2 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              title="Exportar diagnóstico consolidado em JSON"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Exportar JSON</span>
+            </button>
+          )}
+        </div>
 
-        {/* Button 1: Somente Análise (Dry Run - Sem Alterações) */}
+        {/* Passo 1: Analisar */}
         <button
           type="button"
           onClick={() => onStartSync(true)}
           disabled={!canStart || isRunning}
-          className={`px-3.5 py-2 rounded-lg font-semibold text-xs tracking-wide transition-all shadow border flex items-center justify-center gap-1.5 cursor-pointer ${
-            isRunning
-              ? 'bg-slate-800 text-slate-500 border-slate-700 cursor-not-allowed'
-              : !canStart
-              ? 'bg-slate-900 text-slate-600 border-slate-800 cursor-not-allowed'
-              : 'bg-serato-hover hover:bg-slate-800 text-serato-cyan border-serato-cyan/40 hover:border-serato-cyan hover:shadow-cyan-950/30'
+          className={`px-4 py-2 rounded-lg font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            isRunning || !canStart
+              ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+              : hasApprovedPlan
+              ? 'bg-slate-800 hover:bg-slate-700 text-serato-cyan border border-serato-cyan/40'
+              : 'bg-serato-cyan hover:bg-cyan-300 text-slate-950 shadow-md shadow-cyan-500/20'
           }`}
-          title="Verificar adições, remoções e duplicatas sem modificar nenhum arquivo no disco"
+          title="Passo 1: Verifica novidades e alterações sem modificar nada no disco"
         >
-          <Search className="w-3.5 h-3.5" />
-          <span>Modo Análise (Sem Alterar)</span>
+          {isRunning && !hasApprovedPlan ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Search className="w-3.5 h-3.5" />
+          )}
+          <span>1. Analisar Biblioteca</span>
         </button>
 
-        {/* Button 2: Sincronização Real (exige plano imutável aprovado) */}
+        <ArrowRight className="w-3.5 h-3.5 text-slate-600 hidden sm:block" />
+
+        {/* Passo 2: Aplicar */}
         <button
           type="button"
           onClick={() => onStartSync(false)}
           disabled={!canStart || isRunning || !hasApprovedPlan}
-          className={`px-5 py-2 rounded-lg font-bold text-xs tracking-wide transition-all shadow flex items-center justify-center gap-1.5 cursor-pointer ${
+          className={`px-4 py-2 rounded-lg font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             isRunning
-              ? 'bg-slate-700 text-slate-400 cursor-not-allowed border border-slate-600'
+              ? 'bg-slate-800 text-slate-400 cursor-not-allowed'
               : !canStart || !hasApprovedPlan
-              ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700'
+              ? 'bg-slate-900 text-slate-500 border border-slate-800 cursor-not-allowed'
               : seratoRunning
-              ? 'bg-amber-950/40 text-amber-300 border border-amber-600/50 hover:bg-amber-900/40'
-              : 'bg-gradient-to-r from-serato-gold to-yellow-500 hover:from-yellow-400 hover:to-amber-500 text-black shadow-serato-gold/20 hover:scale-[1.02] active:scale-[0.98]'
+              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/60 hover:bg-amber-500/30'
+              : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/25'
           }`}
           title={
             seratoRunning
-              ? 'Trava de segurança ativa: Feche o Serato DJ Pro para aplicar alterações'
+              ? 'Feche o Serato DJ Pro para liberar a gravação no disco'
               : !hasApprovedPlan
-              ? 'Execute o Modo Análise (Sem Alterar) primeiro para gerar um plano imutável'
-              : 'Gravar exatamente o plano aprovado (.crate), neworder.pref e cache no HD'
+              ? 'Execute o Passo 1 (Analisar Biblioteca) antes de aplicar'
+              : 'Passo 2: Gravar alterações aprovadas nas crates do Serato'
           }
         >
           {isRunning ? (
             <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-black" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
               <span>Processando...</span>
             </>
           ) : seratoRunning ? (
             <>
-              <Zap className="w-3.5 h-3.5 fill-current text-amber-400" />
-              <span>AJUSTAR (SERATO ABERTO - TRAVA ATIVA)</span>
+              <Zap className="w-3.5 h-3.5" />
+              <span>2. Feche o Serato para Aplicar</span>
             </>
           ) : !hasApprovedPlan ? (
             <>
-              <Zap className="w-3.5 h-3.5 text-slate-500" />
-              <span>AJUSTAR (ANALISAR PRIMEIRO)</span>
+              <Zap className="w-3.5 h-3.5" />
+              <span>2. Aplicar (Analise primeiro)</span>
             </>
           ) : (
             <>
-              <Zap className="w-3.5 h-3.5 fill-current text-black" />
-              <span>AJUSTAR (APLICAR PLANO)</span>
+              <Zap className="w-3.5 h-3.5 fill-current" />
+              <span>2. Aplicar Alterações</span>
             </>
           )}
         </button>
