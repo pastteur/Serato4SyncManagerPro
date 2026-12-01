@@ -47,6 +47,125 @@ export interface CrateInfo {
 
 import { PlayingTrackInfo } from './AudioPlayerBar';
 
+interface SmartFixDef {
+  id: string;
+  shortLabel: string;
+  title: string;
+  icon: string;
+  description: string;
+  variant?: 'default' | 'cyan';
+  requiresParam?: boolean;
+}
+
+interface SmartFixPreviewItem {
+  antigo: { titulo: string; artista: string; remixer: string; genero: string };
+  proposto: { titulo: string; artista: string; remixer: string; genero: string };
+}
+
+const SMART_FIXES_LIST: SmartFixDef[] = [
+  {
+    id: 'fix_casing',
+    shortLabel: 'Fix Casing',
+    title: 'Fix Casing (Capitalização DJ)',
+    icon: '🔠',
+    description: 'Padroniza maiúsculas e minúsculas em Títulos e Artistas, mantendo siglas de DJ (DJ, MC, VIP, BPM) em maiúsculo e preposições (da, de, the, of) em minúsculo.'
+  },
+  {
+    id: 'replace_with_space',
+    shortLabel: 'Replace Space',
+    title: 'Replace With Space',
+    icon: '␣',
+    description: 'Substitui underscores (_), pontos soltos entre palavras (ex: Artist.Track) e códigos "%20" por espaços limpos nos Títulos e Artistas.'
+  },
+  {
+    id: 'fix_encoded',
+    shortLabel: 'Fix Encoded',
+    title: 'Fix Encoded Characters',
+    icon: '🌐',
+    description: 'Decodifica entidades HTML (ex: &amp;) e corrige acentuação corrompida (Mojibake, ex: Ã£ → ã, Ã© → é) nos Títulos e Artistas.'
+  },
+  {
+    id: 'extract_artist_from_title',
+    shortLabel: 'Extract Artist',
+    title: 'Extract Artist from Title',
+    icon: '🎤',
+    description: 'Extrai o Artista do Título quando o Título está no formato "Artista - Música" e a tag de Artista está vazia ou genérica (ex: Unknown).'
+  },
+  {
+    id: 'extract_remixer',
+    shortLabel: 'Extract Remixer',
+    title: 'Extract Remixer',
+    icon: '🎧',
+    description: 'Identifica o nome do Remixer entre parênteses/colchetes no Título (ex: (Alok Remix)) e move para a tag oficial de Remixer (TPE4).'
+  },
+  {
+    id: 'extract_mix_from_title',
+    shortLabel: 'Extract Mix',
+    title: 'Extract Mix From Title',
+    icon: '🎛️',
+    description: 'Detecta descritores de versão soltos no Título (ex: Extended Mix, Radio Edit, Club Mix) e os padroniza entre parênteses.'
+  },
+  {
+    id: 'add_mix_parentheses',
+    shortLabel: '(Mix) Padronizar',
+    title: 'Add Mix Parentheses',
+    icon: '',
+    description: 'Garante que versões de faixa (Extended Mix, Club Mix, Dub Mix, Original Mix) no Título fiquem padronizadas entre parênteses.'
+  },
+  {
+    id: 'remove_garbage',
+    shortLabel: 'Remove Garbage',
+    title: 'Remove Garbage',
+    icon: '🧹',
+    description: 'Remove colchetes/parênteses vazios, traços duplicados (--), aspas sobrando e sufixos de cópia (- cópia, (1)) dos Títulos e Artistas.'
+  },
+  {
+    id: 'remove_promo',
+    shortLabel: 'Remove Promo',
+    title: 'Remove Promotional Text',
+    icon: '📢',
+    description: 'Elimina textos promocionais de pools, vídeos e bitrate (ex: [DJ Pool], (Official Video), [KondZilla], 320kbps, [HD]) das tags.'
+  },
+  {
+    id: 'remove_number_prefix',
+    shortLabel: 'Remove Numbers',
+    title: 'Remove Number Prefix (01-, 02.)',
+    icon: '🔢',
+    description: 'Remove numerações de faixa no início do Título (ex: "01 - ", "02. "), preservando nomes de artistas com números como "50 Cent" ou "21 Savage".'
+  },
+  {
+    id: 'remove_urls',
+    shortLabel: 'Remove URLs',
+    title: 'Remove URLs',
+    icon: '🔗',
+    description: 'Remove endereços de sites, links e domínios da web (ex: www.site.com, [mp3clan.net], RadioFLy ws) dos Títulos e Artistas.'
+  },
+  {
+    id: 'remove_common_text',
+    shortLabel: 'Remove Common Text...',
+    title: 'Remover Texto Comum',
+    icon: '✂️',
+    description: 'Remove uma palavra, tag ou frase específica digitada por você de todos os Títulos e Artistas onde ela aparecer.',
+    requiresParam: true
+  },
+  {
+    id: 'genre_cleanup',
+    shortLabel: 'Genre Cleanup',
+    title: 'Genre Cleanup (Taxonomia)',
+    icon: '🏷️',
+    description: 'Padroniza variações na tag de Gênero conforme a taxonomia DJ (ex: "tech-house" ou "TECH HOUSE" → "Tech House").',
+    variant: 'cyan'
+  },
+  {
+    id: 'artist_cleanup',
+    shortLabel: 'Artist Cleanup',
+    title: 'Artist Cleanup (Colaborações)',
+    icon: '👤',
+    description: 'Padroniza separadores de colaborações e parcerias na tag de Artista (ex: feat., ft., vs., pres.).',
+    variant: 'cyan'
+  }
+];
+
 interface TagDoctorProps {
   mp3Path: string;
   onAddLog: (message: string) => void;
@@ -120,6 +239,15 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
   const [showSmartFixes, setShowSmartFixes] = useState<boolean>(true);
   const [undoStatus, setUndoStatus] = useState<string | null>(null);
   const [isSmartFixRunning, setIsSmartFixRunning] = useState<boolean>(false);
+  const [hoveredSmartFix, setHoveredSmartFix] = useState<SmartFixDef | null>(null);
+  const [smartFixPreview, setSmartFixPreview] = useState<{
+    recipeName: string;
+    label: string;
+    description: string;
+    param?: string;
+    totalScanned: number;
+    matches: Map<string, SmartFixPreviewItem>;
+  } | null>(null);
   const [commonTextModalOpen, setCommonTextModalOpen] = useState<boolean>(false);
   const [commonTextInput, setCommonTextInput] = useState<string>('');
 
@@ -189,6 +317,7 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
     }
 
     setIsLoading(true);
+    setSmartFixPreview(null);
     const filterLabel = sub
       ? `Subcrate: ${crate} -> ${sub}`
       : crate
@@ -238,7 +367,9 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
   const filteredAndSortedItems = useMemo(() => {
     let result = [...items];
 
-    if (statusFilter === 'dirty') {
+    if (smartFixPreview) {
+      result = result.filter(it => smartFixPreview.matches.has(it.caminho));
+    } else if (statusFilter === 'dirty') {
       result = result.filter(it => it.precisa_limpeza);
     } else if (statusFilter === 'clean') {
       result = result.filter(it => !it.precisa_limpeza);
@@ -265,7 +396,7 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
     });
 
     return result;
-  }, [items, statusFilter, sortField, sortOrder]);
+  }, [items, statusFilter, sortField, sortOrder, smartFixPreview]);
 
   // Reseta a paginação virtual de rolagem contínua ao alterar filtros ou busca
   useEffect(() => {
@@ -340,12 +471,22 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
           const payload = event.payload;
           setIsBatchApplying(false);
           setBatchProgress(null);
+          const errList = Array.isArray(payload.erros) ? payload.erros : [];
+          const warnList = Array.isArray(payload.avisos) ? payload.avisos : [];
           if (payload.sucesso) {
             onAddLog(`🎉 Higienização em lote finalizada! ${payload.atualizados} de ${payload.total} faixas atualizadas com sucesso.`);
+            if (warnList.length > 0) {
+              onAddLog(`⚠️ Avisos: ${warnList.join(' | ')}`);
+            }
+            loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
+            loadCrates();
+          } else if (payload.sucesso_parcial) {
+            onAddLog(`⚠️ Higienização em lote parcial: ${payload.atualizados} de ${payload.total} faixas atualizadas. Erros: ${errList.join(' | ') || payload.erro || 'Desconhecido'}`);
             loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
             loadCrates();
           } else {
-            onAddLog(`❌ Erro no processamento em lote: ${payload.erro || 'Desconhecido'}`);
+            const errMsg = payload.erro || (errList.length > 0 ? errList.join(' | ') : 'Desconhecido');
+            onAddLog(`❌ Erro no processamento em lote: ${errMsg}`);
           }
         });
 
@@ -365,12 +506,18 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
           const payload = event.payload;
           setIsApplying(false);
           setApplyProgress(null);
+          const errList = Array.isArray(payload.erros) ? payload.erros : [];
           if (payload.sucesso) {
             onAddLog(`🎉 Tags gravadas com sucesso em ${payload.atualizados} de ${payload.total || payload.total_solicitados || 0} faixa(s)!`);
             loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
             loadCrates();
+          } else if (payload.sucesso_parcial) {
+            onAddLog(`⚠️ Gravação parcial: ${payload.atualizados} de ${payload.total || payload.total_solicitados || 0} faixa(s). Erros: ${errList.join(' | ') || payload.erro || 'Desconhecido'}`);
+            loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
+            loadCrates();
           } else {
-            onAddLog(`❌ Erro ao gravar tags: ${payload.erro || 'Desconhecido'}`);
+            const errMsg = payload.erro || (errList.length > 0 ? errList.join(' | ') : 'Desconhecido');
+            onAddLog(`❌ Erro ao gravar tags: ${errMsg}`);
           }
         });
 
@@ -571,21 +718,19 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
     onAddLog(`📊 Planilha CSV exportada com sucesso: ${exportContext} salvas em "${filename}".`);
   };
 
-  // Execução de Smart Fixes Rápidos (Lexicon Inspired)
-  const handleApplySmartFix = async (recipeName: string, label: string, param?: string) => {
-    let targetFiles = selectedIds.size > 0
-      ? items.filter(it => selectedIds.has(it.id)).map(it => it.caminho)
-      : items.map(it => it.caminho);
+  // Pré-visualização de Smart Fixes Rápidos (Escaneia toda a biblioteca/escopo visível e exibe na tabela)
+  const handlePreviewSmartFix = async (fix: SmartFixDef, param?: string) => {
+    const allFiles = items.map(it => it.caminho);
 
-    if (targetFiles.length === 0) {
+    if (allFiles.length === 0) {
       if (!mp3Path) {
-        alert('Selecione a pasta MP3 Master no topo antes de aplicar correções.');
+        alert('Selecione a pasta MP3 Master no topo antes de usar os Smart Fixes.');
         return;
       }
       setModalConfig({
         isOpen: true,
         title: 'Nenhuma Música Carregada na Tabela',
-        message: 'A lista de faixas está vazia. Deseja realizar uma varredura agora para carregar as faixas e aplicar este Smart Fix?',
+        message: 'A lista de faixas está vazia. Deseja realizar uma varredura agora para carregar as faixas da biblioteca?',
         confirmText: 'Escanear Agora',
         variant: 'info',
         onConfirm: async () => {
@@ -596,35 +741,104 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
       return;
     }
 
+    const label = param ? `${fix.title} ("${param}")` : fix.title;
+    setIsSmartFixRunning(true);
+    onAddLog(`🔍 Smart Fix '${label}': identificando faixas em ${allFiles.length.toLocaleString()} arquivo(s)...`);
+
+    const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+    if (!isTauri) {
+      onAddLog(`[Simulação Web] Smart Fix '${label}' escaneado em ${allFiles.length} faixas.`);
+      setIsSmartFixRunning(false);
+      return;
+    }
+
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const resJson = await invoke<string>('apply_recipe', {
+        recipeName: fix.id,
+        files: allFiles,
+        param: param || null,
+        dryRun: true
+      });
+      const data = JSON.parse(resJson);
+      if (data.sucesso) {
+        const previewItens = Array.isArray(data.itens) ? data.itens : [];
+        if (previewItens.length === 0) {
+          setSmartFixPreview(null);
+          onAddLog(`ℹ️ Smart Fix '${label}': nenhuma faixa precisou deste ajuste entre ${allFiles.length.toLocaleString()} analisadas.`);
+        } else {
+          const matches = new Map<string, SmartFixPreviewItem>();
+          for (const it of previewItens) {
+            if (it.arquivo) {
+              matches.set(it.arquivo, {
+                antigo: it.antigo || { titulo: '', artista: '', remixer: '', genero: '' },
+                proposto: it.proposto || { titulo: '', artista: '', remixer: '', genero: '' }
+              });
+            }
+          }
+          const matchedIds = items.filter(it => matches.has(it.caminho)).map(it => it.id);
+          setSmartFixPreview({
+            recipeName: fix.id,
+            label,
+            description: fix.description,
+            param,
+            totalScanned: allFiles.length,
+            matches
+          });
+          setSelectedIds(new Set(matchedIds));
+          setVisibleCount(Math.max(100, matchedIds.length));
+          onAddLog(`🎯 Smart Fix '${label}': ${matches.size} faixa(s) identificada(s) e exibida(s) na biblioteca abaixo para sua decisão.`);
+        }
+      } else {
+        const errDetail = data.erro || data.erros?.join(', ') || data.errors?.join(', ') || 'Erro desconhecido';
+        onAddLog(`❌ Falha ao identificar faixas para Smart Fix: ${errDetail}`);
+        alert(`Falha no Smart Fix: ${errDetail}`);
+      }
+    } catch (e: any) {
+      onAddLog(`❌ Erro ao executar Smart Fix: ${e}`);
+      alert(`Erro ao executar Smart Fix: ${e}`);
+    } finally {
+      setIsSmartFixRunning(false);
+    }
+  };
+
+  // Executa de fato o Smart Fix apenas nas faixas selecionadas pelo usuário na tabela
+  const handleExecuteSmartFixPreview = () => {
+    if (!smartFixPreview) return;
+    const targetFiles = items
+      .filter(it => smartFixPreview.matches.has(it.caminho) && selectedIds.has(it.id))
+      .map(it => it.caminho);
+
+    if (targetFiles.length === 0) {
+      alert('Selecione ao menos uma faixa na tabela abaixo para aplicar a correção.');
+      return;
+    }
+
+    const { recipeName, label, param } = smartFixPreview;
     setModalConfig({
       isOpen: true,
       title: `Aplicar Smart Fix: ${label}`,
-      message: `Deseja aplicar a correção '${label}' em ${targetFiles.length} faixa(s)?\n\nEssa operação possui histórico de Undo e preserva 100% dos seus Hot Cues no Serato.`,
-      confirmText: 'AJUSTAR',
+      message: `Deseja aplicar a correção '${label}' nas ${targetFiles.length} faixa(s) selecionada(s)?\n\nEssa operação grava apenas as tags selecionadas, possui histórico de Undo e preserva 100% dos seus Hot Cues no Serato.`,
+      confirmText: 'APLICAR CORREÇÃO',
       variant: 'info',
       onConfirm: async () => {
         setModalConfig(prev => ({ ...prev, isOpen: false }));
         setIsSmartFixRunning(true);
-        onAddLog(`⚡ Aplicando Smart Fix '${label}' em ${targetFiles.length} arquivo(s)...`);
-
-        const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
-        if (!isTauri) {
-          onAddLog(`[Simulação Web] Smart Fix '${label}' aplicado em ${targetFiles.length} faixas.`);
-          setIsSmartFixRunning(false);
-          return;
-        }
+        onAddLog(`⚡ Aplicando Smart Fix '${label}' em ${targetFiles.length} faixa(s) selecionada(s)...`);
 
         try {
           const { invoke } = await import('@tauri-apps/api/core');
           const resJson = await invoke<string>('apply_recipe', {
             recipeName,
             files: targetFiles,
-            param: param || null
+            param: param || null,
+            dryRun: false
           });
           const data = JSON.parse(resJson);
           if (data.sucesso) {
             onAddLog(`✅ Smart Fix '${label}' aplicado com sucesso! (${data.affected_count || 0} alterados).`);
             setUndoStatus(`↩️ Desfazer '${label}'`);
+            setSmartFixPreview(null);
             loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
           } else {
             const errDetail = data.erro || data.erros?.join(', ') || data.errors?.join(', ') || 'Erro desconhecido';
@@ -641,6 +855,10 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
     });
   };
 
+  const handleCancelSmartFixPreview = () => {
+    setSmartFixPreview(null);
+  };
+
   const handleConfirmRemoveCommonText = () => {
     const textToRemove = commonTextInput.trim();
     if (!textToRemove) {
@@ -648,7 +866,8 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
       return;
     }
     setCommonTextModalOpen(false);
-    handleApplySmartFix('remove_common_text', `Remover Texto "${textToRemove}"`, textToRemove);
+    const fixDef = SMART_FIXES_LIST.find(f => f.id === 'remove_common_text')!;
+    handlePreviewSmartFix(fixDef, textToRemove);
   };
 
   const handleUndoSmartFix = async () => {
@@ -988,152 +1207,100 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
 
       {/* Painel Expansível de Smart Fixes Rápidos */}
       {showSmartFixes && (
-        <div className="bg-purple-950/30 border border-purple-800/50 p-2 rounded-lg flex flex-wrap items-center gap-1.5 shrink-0 text-xs animate-in fade-in duration-150">
-          <div className="flex items-center gap-1 text-[11px] font-bold text-purple-300 mr-1">
-            <Wand2 className="w-3.5 h-3.5 text-purple-400" />
-            <span>Smart Fixes ({selectedIds.size > 0 ? `${selectedIds.size} selecionadas` : 'todas visíveis'}):</span>
+        <div className="bg-purple-950/30 border border-purple-800/50 p-2 rounded-lg flex flex-col gap-1.5 shrink-0 text-xs animate-in fade-in duration-150">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1 text-[11px] font-bold text-purple-300 mr-1">
+              <Wand2 className="w-3.5 h-3.5 text-purple-400" />
+              <span>Smart Fixes ({items.length.toLocaleString()} na biblioteca):</span>
+            </div>
+
+            {SMART_FIXES_LIST.map((fix) => {
+              const isActive = smartFixPreview?.recipeName === fix.id;
+              const baseClasses = fix.variant === 'cyan'
+                ? 'bg-cyan-950/80 hover:bg-cyan-900 text-serato-cyan border-cyan-800/80'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700';
+              return (
+                <button
+                  key={fix.id}
+                  type="button"
+                  onClick={() => {
+                    if (fix.requiresParam) {
+                      setCommonTextModalOpen(true);
+                    } else {
+                      handlePreviewSmartFix(fix);
+                    }
+                  }}
+                  onMouseEnter={() => setHoveredSmartFix(fix)}
+                  onMouseLeave={() => setHoveredSmartFix(null)}
+                  onFocus={() => setHoveredSmartFix(fix)}
+                  onBlur={() => setHoveredSmartFix(null)}
+                  disabled={isSmartFixRunning}
+                  title={fix.description}
+                  className={`px-2 py-0.5 border rounded text-[10px] font-medium transition cursor-pointer disabled:opacity-50 ${
+                    isActive
+                      ? 'bg-purple-600/40 text-white border-purple-400 ring-1 ring-purple-400/60 shadow-sm'
+                      : baseClasses
+                  }`}
+                >
+                  {fix.icon ? `${fix.icon} ` : ''}{fix.shortLabel}
+                </button>
+              );
+            })}
+
+            {undoStatus && (
+              <button
+                type="button"
+                onClick={handleUndoSmartFix}
+                className="ml-auto px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/50 rounded text-[10px] font-bold transition cursor-pointer flex items-center gap-1"
+              >
+                <Undo2 className="w-3 h-3 text-amber-400" />
+                <span>{undoStatus}</span>
+              </button>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('fix_casing', 'Fix Casing (Capitalização DJ)')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            🔠 Fix Casing
-          </button>
+          {/* Descritivo dinâmico do botão + Barra de Decisão das faixas identificadas */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded bg-slate-950/60 border border-purple-900/50 text-[11px]">
+            <div className="flex items-center gap-1.5 text-slate-300 min-w-0">
+              <HelpCircle className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+              {hoveredSmartFix ? (
+                <span className="truncate">
+                  <strong className="text-purple-300">{hoveredSmartFix.icon} {hoveredSmartFix.title}:</strong>{' '}
+                  {hoveredSmartFix.description}
+                </span>
+              ) : smartFixPreview ? (
+                <span className="truncate">
+                  <strong className="text-emerald-300">🎯 {smartFixPreview.matches.size} faixa(s) identificada(s)</strong> para{' '}
+                  <strong className="text-purple-300">{smartFixPreview.label}</strong> — {smartFixPreview.description}
+                </span>
+              ) : (
+                <span className="text-slate-400 truncate">
+                  Passe o mouse sobre um botão para ver o que ele executa na biblioteca, ou clique para listar abaixo as faixas que precisam da correção.
+                </span>
+              )}
+            </div>
 
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('replace_with_space', 'Replace With Space')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            ␣ Replace Space
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('fix_encoded', 'Fix Encoded Characters')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            🌐 Fix Encoded
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('extract_artist_from_title', 'Extract Artist from Title')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            🎤 Extract Artist
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('extract_remixer', 'Extract Remixer')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            🎧 Extract Remixer
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('extract_mix_from_title', 'Extract Mix From Title')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-            title="Extrai e padroniza mix do título (ex: Extended Mix -> (Extended Mix))"
-          >
-            🎛️ Extract Mix
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('add_mix_parentheses', 'Add Mix Parentheses')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            (Mix) Padronizar
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('remove_garbage', 'Remove Garbage')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            🧹 Remove Garbage
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('remove_promo', 'Remove Promotional Text')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            📢 Remove Promo
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('remove_number_prefix', 'Remove Number Prefix (01-, 02.)')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            🔢 Remove Numbers
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('remove_urls', 'Remove URLs')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-          >
-            🔗 Remove URLs
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCommonTextModalOpen(true)}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-[10px] font-medium transition cursor-pointer"
-            title="Remove uma palavra ou frase arbitrária repetida em várias músicas (ex: [DJ Pack])"
-          >
-            ✂️ Remove Common Text...
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('genre_cleanup', 'Genre Cleanup (Taxonomia)')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-cyan-950/80 hover:bg-cyan-900 text-serato-cyan border border-cyan-800/80 rounded text-[10px] font-medium transition cursor-pointer"
-            title="Padroniza variações de gênero (ex: tech-house -> Tech House)"
-          >
-            🏷️ Genre Cleanup
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleApplySmartFix('artist_cleanup', 'Artist Cleanup (Colaborações)')}
-            disabled={isSmartFixRunning}
-            className="px-2 py-0.5 bg-cyan-950/80 hover:bg-cyan-900 text-serato-cyan border border-cyan-800/80 rounded text-[10px] font-medium transition cursor-pointer"
-            title="Padroniza feats, parcerias e colaborações de artistas (feat., vs., pres.)"
-          >
-            👤 Artist Cleanup
-          </button>
-
-          {undoStatus && (
-            <button
-              type="button"
-              onClick={handleUndoSmartFix}
-              className="ml-auto px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/50 rounded text-[10px] font-bold transition cursor-pointer flex items-center gap-1"
-            >
-              <Undo2 className="w-3 h-3 text-amber-400" />
-              <span>{undoStatus}</span>
-            </button>
-          )}
+            {smartFixPreview && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleExecuteSmartFixPreview}
+                  disabled={isSmartFixRunning || selectedIds.size === 0}
+                  className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] transition cursor-pointer disabled:opacity-40"
+                >
+                  ✅ Aplicar nas Selecionadas ({items.filter(it => smartFixPreview.matches.has(it.caminho) && selectedIds.has(it.id)).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelSmartFixPreview}
+                  disabled={isSmartFixRunning}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-medium transition cursor-pointer"
+                >
+                  ✖️ Voltar à Biblioteca
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1494,6 +1661,9 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
                 visibleItems.map((item) => {
                   const isSelected = selectedIds.has(item.id);
                   const suggestedFileName = getSuggestedName(item, namingMode);
+                  const sfMatch = smartFixPreview?.matches.get(item.caminho);
+                  const displayArtist = sfMatch ? sfMatch.proposto.artista : item.artista_sugerido;
+                  const displayTitle = sfMatch ? sfMatch.proposto.titulo : item.titulo_sugerido;
 
                   return (
                     <tr
@@ -1559,9 +1729,9 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
                               🧬 SHA
                             </span>
                           )}
-                          {item.artista_sugerido ? (
+                          {displayArtist ? (
                             <>
-                              <span className="text-serato-cyan font-bold">{item.artista_sugerido}</span>
+                              <span className="text-serato-cyan font-bold">{displayArtist}</span>
                               <span className="text-slate-500">-</span>
                             </>
                           ) : (
@@ -1569,8 +1739,18 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
                               (Sem Artista)
                             </span>
                           )}
-                          <span className="text-emerald-300 font-semibold">{item.titulo_sugerido}</span>
-                          {item.album_sugerido && (
+                          <span className="text-emerald-300 font-semibold">{displayTitle}</span>
+                          {sfMatch && sfMatch.proposto.remixer && sfMatch.proposto.remixer !== sfMatch.antigo.remixer && (
+                            <span className="text-purple-300 text-[10px] bg-purple-950/60 px-1.5 py-0.2 rounded border border-purple-700/50 shrink-0">
+                              Remixer: {sfMatch.proposto.remixer}
+                            </span>
+                          )}
+                          {sfMatch && sfMatch.proposto.genero && sfMatch.proposto.genero !== sfMatch.antigo.genero && (
+                            <span className="text-cyan-300 text-[10px] bg-cyan-950/60 px-1.5 py-0.2 rounded border border-cyan-700/50 shrink-0">
+                              Gênero: {sfMatch.proposto.genero}
+                            </span>
+                          )}
+                          {!sfMatch && item.album_sugerido && (
                             <>
                               <span className="text-slate-500">-</span>
                               <span className="text-slate-400 text-[10px] italic">[{item.album_sugerido}]</span>
@@ -1578,12 +1758,25 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
                           )}
                         </div>
                         <div className="text-[10px] text-serato-gold truncate max-w-[340px] flex items-center gap-1.5">
-                          <span className="text-slate-400 font-sans">Novo:</span>
-                          <span className="font-mono text-emerald-300 font-semibold truncate">{suggestedFileName}</span>
-                          {item.precisa_limpeza && (
-                            <span className="text-[9px] px-1 py-0.1 bg-emerald-950/80 text-emerald-400 border border-emerald-700/60 rounded font-sans font-bold shrink-0">
-                              Diff Limpo
-                            </span>
+                          {sfMatch ? (
+                            <>
+                              <span className="text-[9px] px-1 py-0.1 bg-purple-950/80 text-purple-300 border border-purple-700/60 rounded font-sans font-bold shrink-0">
+                                Smart Fix
+                              </span>
+                              <span className="font-mono text-slate-400 truncate">
+                                Antes: {sfMatch.antigo.artista || '—'} - {sfMatch.antigo.titulo || '—'}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="text-slate-400 font-sans">Novo:</span>
+                              <span className="font-mono text-emerald-300 font-semibold truncate">{suggestedFileName}</span>
+                              {item.precisa_limpeza && (
+                                <span className="text-[9px] px-1 py-0.1 bg-emerald-950/80 text-emerald-400 border border-emerald-700/60 rounded font-sans font-bold shrink-0">
+                                  Diff Limpo
+                                </span>
+                              )}
+                            </>
                           )}
                         </div>
                       </td>

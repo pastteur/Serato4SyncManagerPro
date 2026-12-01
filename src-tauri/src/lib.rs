@@ -4101,11 +4101,20 @@ mod commands {
         app: AppHandle,
         recipe_name: String,
         files: Vec<String>,
-        param: Option<String>
+        param: Option<String>,
+        dry_run: Option<bool>,
     ) -> Result<String, String> {
-        let _guard = bloqueio_serato_e_concorrencia(Some(&app), "aplicar receita de organização de tags")?;
+        let is_dry_run = dry_run.unwrap_or(false);
+        let _guard = if !is_dry_run {
+            Some(bloqueio_serato_e_concorrencia(Some(&app), "aplicar receita de organização de tags")?)
+        } else {
+            None
+        };
         tauri::async_runtime::spawn_blocking(move || {
             let mut args = vec!["--recipe".into(), recipe_name];
+            if is_dry_run {
+                args.push("--dry-run".into());
+            }
             if let Some(p) = param {
                 if !p.trim().is_empty() {
                     args.push("--param".into());

@@ -32,9 +32,10 @@ if str(_SCRIPT_DIR) not in sys.path:
 
 try:
     import mutagen
-    from mutagen.id3 import ID3, TIT2, TPE1, TPE4, TCON
+    from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TPE1, TPE4, TCON
 except ImportError:
     mutagen = None
+    ID3NoHeaderError = Exception
 
 try:
     from taxonomy_cleaner import TaxonomyCleaner
@@ -388,6 +389,7 @@ class RecipeEngine:
 
         planned_changes = []
         errors = []
+        warnings = []
 
         # ------------------------------------------------------------------
         # ETAPA 1: Análise e preparação do plano (SEM mutação física)
@@ -399,12 +401,11 @@ class RecipeEngine:
 
             try:
                 audio = ID3(str(path))
+            except ID3NoHeaderError:
+                audio = ID3()
             except Exception as e_read:
-                errors.append(f"Erro ao ler tags de {path.name}: {e_read}")
+                warnings.append(f"Ignorado {path.name}: {e_read}")
                 continue
-
-            raw_bytes, _ = read_leading_id3(str(path))
-            pre_hash = calc_file_sha256(str(path))
 
             old_state = {
                 "title": str(audio["TIT2"]) if "TIT2" in audio else path.stem,
@@ -504,9 +505,15 @@ class RecipeEngine:
                 errors.append(f"Receita desconhecida: {recipe_name}")
                 break
 
-            # Se não houve modificação de fato, pula
+            # Se não houve modificação de fato, pula ANTES de calcular hash SHA-256
             if new_title == old_state["title"] and new_artist == old_state["artist"] and new_remixer == old_state["remixer"] and new_genre == old_state["genre"]:
                 continue
+
+            if dry_run:
+                raw_bytes, pre_hash = b"", ""
+            else:
+                raw_bytes, _ = read_leading_id3(str(path))
+                pre_hash = calc_file_sha256(str(path))
 
             planned_changes.append({
                 "path": path,
@@ -540,7 +547,8 @@ class RecipeEngine:
                     for c in planned_changes
                 ],
                 "erros": errors,
-                "errors": errors
+                "errors": errors,
+                "avisos": warnings
             }
 
         if not planned_changes:

@@ -1410,6 +1410,7 @@ def apply_cleaned_tags(items_to_apply: list, rename_files_on_disk: bool = False,
 
     updated_count = 0
     errors = []
+    warnings = []
 
     for idx, item in enumerate(items_to_apply, 1):
         file_path = Path(item["caminho"])
@@ -1625,6 +1626,7 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
 
     updated_count = 0
     errors = []
+    warnings = []
 
     for idx, (full_path, rel_folder, filename, ext) in enumerate(files_to_process, 1):
         try:
@@ -1666,25 +1668,28 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
 
             # Grava tags ID3 com gravação atômica segura (preservando GEOB Serato Markers2)
             def modify_tags_lote(audio):
-                if hasattr(audio, 'tags'):
+                from mutagen.id3 import ID3 as MutagenID3
+                is_id3 = isinstance(audio, MutagenID3) or (hasattr(audio, 'tags') and isinstance(audio.tags, MutagenID3))
+                if hasattr(audio, 'tags') and (is_id3 or audio.tags is None):
                     if audio.tags is None:
                         audio.add_tags()
-                    if clean_res['title']:
-                        audio.tags['TIT2'] = TIT2(encoding=3, text=clean_res['title'])
-                    if clean_res['artist']:
-                        audio.tags['TPE1'] = TPE1(encoding=3, text=clean_res['artist'])
-                    if clean_res['album']:
-                        audio.tags['TALB'] = TALB(encoding=3, text=clean_res['album'])
-                    elif 'TALB' in audio.tags and not clean_res['album']:
-                        del audio.tags['TALB']
-                    if clean_res['crate_raiz']:
-                        audio.tags['TCON'] = TCON(encoding=3, text=clean_res['crate_raiz'])
-                else:
-                    if clean_res['title']: audio['title'] = [clean_res['title']]
-                    if clean_res['artist']: audio['artist'] = [clean_res['artist']]
-                    if clean_res['album']: audio['album'] = [clean_res['album']]
-                    elif 'album' in audio and not clean_res['album']: del audio['album']
-                    if clean_res['crate_raiz']: audio['genre'] = [clean_res['crate_raiz']]
+                    if isinstance(audio.tags, MutagenID3):
+                        if clean_res['title']:
+                            audio.tags['TIT2'] = TIT2(encoding=3, text=clean_res['title'])
+                        if clean_res['artist']:
+                            audio.tags['TPE1'] = TPE1(encoding=3, text=clean_res['artist'])
+                        if clean_res['album']:
+                            audio.tags['TALB'] = TALB(encoding=3, text=clean_res['album'])
+                        elif 'TALB' in audio.tags and not clean_res['album']:
+                            del audio.tags['TALB']
+                        if clean_res['crate_raiz']:
+                            audio.tags['TCON'] = TCON(encoding=3, text=clean_res['crate_raiz'])
+                        return
+                if clean_res['title']: audio['title'] = [clean_res['title']]
+                if clean_res['artist']: audio['artist'] = [clean_res['artist']]
+                if clean_res['album']: audio['album'] = [clean_res['album']]
+                elif 'album' in audio and not clean_res['album']: del audio['album']
+                if clean_res['crate_raiz']: audio['genre'] = [clean_res['crate_raiz']]
 
             safe_save_tags(full_path, modify_tags_lote, action="tag_doctor_lote")
 
@@ -1730,7 +1735,7 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
                             sync_sound_seal_rename(old_path_str, str(alt_dest))
                             full_path = alt_dest
                             if is_twin:
-                                errors.append(f"Aviso: {full_path.name} é cópia acústica de {dest_path.name}.")
+                                warnings.append(f"Aviso: {full_path.name} é cópia acústica de {dest_path.name}.")
                         except Exception as e_rename:
                             errors.append(f"Renomear {filename}: {e_rename}")
 
@@ -1755,7 +1760,8 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
         "sucesso_parcial": (has_errors and updated_count > 0),
         "atualizados": updated_count,
         "total": total,
-        "erros": errors[:15]
+        "erros": errors[:15],
+        "avisos": warnings[:15]
     }, ensure_ascii=False), flush=True)
 
 
