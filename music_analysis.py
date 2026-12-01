@@ -988,8 +988,9 @@ def generate_curated_set(serato_dir: str, crate_name: str, profile: str = "warmu
 
     # Se o usuário enviou um subconjunto aprovado manualmente no modal, filtra a lista curada
     if selected_rel_paths is not None and len(selected_rel_paths) > 0:
-        selected_set = set(selected_rel_paths)
-        curated = [c for c in curated if c["rel"] in selected_set]
+        import unicodedata
+        selected_set = {unicodedata.normalize("NFC", str(p)) for p in selected_rel_paths}
+        curated = [c for c in curated if unicodedata.normalize("NFC", str(c["rel"])) in selected_set]
 
     safe_target = f"[Set] {crate_name}".replace('/', '%%')
     new_crate_path = get_crate_path(subcrates, safe_target)

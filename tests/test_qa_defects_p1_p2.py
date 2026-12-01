@@ -516,3 +516,42 @@ def test_audit_bugfixes_neworder_pref_expand_paths_apply_batch_and_id3_journal(t
     actions = [op["acao"] for op in ops["items"]]
     assert "smart_tags" in actions
     assert "taxonomy_cleaner" in actions
+
+
+def test_unicode_nfc_nfd_and_lib_root_alignment(tmp_path, monkeypatch):
+    import unicodedata
+    import crate_ops
+    import scan_unused_files
+
+    monkeypatch.setattr(journal, "JOURNAL_PATH", tmp_path / "journal.sqlite")
+
+    fake_home = tmp_path / "FakeHome"
+    serato_dir = fake_home / "Music" / "_Serato_"
+    (serato_dir / "Subcrates").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    # Pasta de músicas em raiz separada da Home (simulando volume/diretório externo)
+    mp3_dir = tmp_path / "ExternalSSD" / "MP3"
+    nfd_folder = unicodedata.normalize("NFD", "bailão sertanejo")
+    nfd_file = unicodedata.normalize("NFD", "05 60 dias apaixonado - Sertanejo.mp3")
+    track_path = mp3_dir / "Sertanejo" / nfd_folder / nfd_file
+    _make_audio(track_path)
+
+    # Arquivo já em quarentena não deve ser re-reportado como órfão
+    _make_audio(mp3_dir / "_Quarentena_Orfaos" / "Quarentenada.mp3")
+
+    # Crate gravada em NFC com caminho relativo à raiz do mp3_dir
+    nfc_rel = unicodedata.normalize("NFC", "MP3/Sertanejo/bailão sertanejo/05 60 dias apaixonado - Sertanejo.mp3")
+    crate_path = crate_ops.get_crate_path(serato_dir / "Subcrates", nfd_folder)
+    assert crate_path.name == unicodedata.normalize("NFC", "bailão sertanejo.crate")
+    crate_ops.write_crate_atomic(crate_path, [nfc_rel])
+
+    # library_root_for com mp3_dir deve alinhar com o diretório pai de mp3_dir
+    assert crate_ops.library_root_for(serato_dir, mp3_dir) == mp3_dir.parent.resolve()
+
+    scanner = scan_unused_files.UnusedFilesScanner(str(mp3_dir), str(serato_dir))
+    res = scanner.scan()
+    assert res["sucesso"] is True
+    assert res["total_scanned"] == 1
+    assert res["total_unused"] == 0, res
+

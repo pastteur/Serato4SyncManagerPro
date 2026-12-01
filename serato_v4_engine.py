@@ -14,6 +14,7 @@ import os
 import json
 import sqlite3
 import argparse
+import unicodedata
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -401,7 +402,7 @@ class SeratoV4Engine:
                     if id_col and "path" in cols:
                         cursor.execute(f"SELECT {id_col}, path FROM {t} WHERE path IS NOT NULL;")
                         for r in cursor.fetchall():
-                            locations[r[id_col]] = r["path"]
+                            locations[r[id_col]] = unicodedata.normalize("NFC", str(r["path"]))
                         if locations:
                             break
                 conn.close()

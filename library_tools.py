@@ -25,6 +25,7 @@ import uuid
 import hashlib
 import argparse
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
@@ -154,7 +155,7 @@ def import_m3u_as_crate(serato_dir, m3u_path, crate_name):
             continue
         abs_p = Path(os.path.expanduser(linha))
         try:
-            rel = str(abs_p.resolve().relative_to(root.resolve()))
+            rel = unicodedata.normalize("NFC", str(abs_p.resolve().relative_to(root.resolve())))
         except ValueError:
             ignorados.append(linha)
             continue
@@ -847,13 +848,13 @@ def _matches_rules(meta, rules):
 
 
 def build_smart_items(mp3_folder, rules, serato_dir):
-    root = library_root_for(serato_dir)
+    root = library_root_for(serato_dir, mp3_folder)
     items = []
     for p in _iter_audio(mp3_folder):
         meta = read_track_meta(p)
         if _matches_rules(meta, rules):
             try:
-                rel = str(p.resolve().relative_to(root.resolve()))
+                rel = unicodedata.normalize("NFC", str(p.resolve().relative_to(root.resolve())))
             except ValueError:
                 continue
             items.append({"caminho_rel": rel})
@@ -900,7 +901,7 @@ def create_smart_crate(mp3_folder, serato_dir, nome, rules, salvar_regra=True, d
     nome_limpo = nome.strip()
 
     if dry_run:
-        root = library_root_for(serato_dir).resolve()
+        root = library_root_for(serato_dir, mp3_folder).resolve()
         items = build_smart_items(mp3_folder, rules, serato_dir)
         caminhos = [item["caminho_rel"] for item in items]
         file_hashes = {}
@@ -938,7 +939,7 @@ def create_smart_crate(mp3_folder, serato_dir, nome, rules, salvar_regra=True, d
         expected_hash = _compute_smart_plan_hash(nome_limpo, rules, caminhos_plan, file_hashes_plan)
         if expected_hash != plan.get("plan_hash"):
             return {"sucesso": False, "erro": "Plano divergente dos critérios atuais ou adulterado. Gere uma nova prévia."}
-        root = library_root_for(serato_dir).resolve()
+        root = library_root_for(serato_dir, mp3_folder).resolve()
         for rel in caminhos_plan:
             p_obj = (root / rel).resolve()
             if not p_obj.exists():

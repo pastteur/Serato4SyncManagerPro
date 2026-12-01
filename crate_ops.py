@@ -42,23 +42,38 @@ from serato_macos_app import (
 )
 
 
-def library_root_for(serato_dir):
+def library_root_for(serato_dir, mp3_dir=None):
     """Resolve de forma unificada a raiz relativa usada pelo Serato para faixas."""
     p = Path(os.path.expanduser(str(serato_dir))).resolve()
     if str(p).startswith("/Volumes/"):
         return p.parent
     try:
         home = Path.home().resolve()
+        if mp3_dir is not None:
+            mp3_p = Path(os.path.expanduser(str(mp3_dir))).resolve()
+            if mp3_p.is_relative_to(home):
+                return home
+            if mp3_p.is_relative_to(p.parent):
+                return p.parent
+            return mp3_p.parent
         if p == home or p.is_relative_to(home):
             return home
     except Exception:
         pass
+    if mp3_dir is not None:
+        try:
+            mp3_p = Path(os.path.expanduser(str(mp3_dir))).resolve()
+            if mp3_p.is_relative_to(p.parent):
+                return p.parent
+            return mp3_p.parent
+        except Exception:
+            pass
     return p.parent
 
 
 def get_crate_path(subcrates_dir: Path, crate_name: str) -> Path:
     """Retorna o caminho seguro para o arquivo .crate em Subcrates."""
-    safe = crate_name.replace('/', '%%').replace('\\', '%%')
+    safe = normalizar_nfc(crate_name).replace('/', '%%').replace('\\', '%%')
     if not safe.endswith('.crate'):
         safe += '.crate'
     return subcrates_dir / safe

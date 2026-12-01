@@ -15,6 +15,7 @@ import os
 import json
 import shutil
 import argparse
+import unicodedata
 from pathlib import Path
 from typing import Dict, Any, List, Set, Optional
 
@@ -38,39 +39,56 @@ except ImportError:
     SeratoV4Engine = None
 
 
+def _norm_key(p_str: str) -> str:
+    """Normaliza caminho para comparação consistente em NFC (macOS NFD vs NFC), POSIX e case-insensitive."""
+    if not p_str:
+        return ""
+    norm = os.path.normpath(p_str.strip()).replace('\\', '/')
+    return unicodedata.normalize('NFC', norm).lower()
+
+
 class UnusedFilesScanner:
     """Escaneia o HD procurando faixas órfãs que não pertencem a nenhuma Crate."""
+
+    QUARANTINE_DIR_NAME = "_Quarentena_Orfaos"
 
     def __init__(self, mp3_dir: str, serato_dir: str):
         self.mp3_dir = Path(os.path.expanduser(mp3_dir)).resolve()
         self.serato_dir = Path(os.path.expanduser(serato_dir)).resolve()
 
+    def _resolve_lib_root(self) -> Path:
+        if library_root_for:
+            return library_root_for(self.serato_dir, self.mp3_dir)
+        return self.serato_dir.parent
+
     def _collect_serato_tracks(self) -> Set[str]:
-        """Extrai todos os caminhos exatos (normalizados) conhecidos pelas crates v3 e v4."""
+        """Extrai todos os caminhos exatos (normalizados em NFC) conhecidos pelas crates v3 e v4."""
         used_paths: Set[str] = set()
-        lib_root = library_root_for(self.serato_dir) if library_root_for else self.serato_dir.parent
+        lib_root = self._resolve_lib_root()
+        legacy_root = library_root_for(self.serato_dir) if library_root_for else self.serato_dir.parent
 
         def _add_path_variants(raw_p: str) -> None:
             if not raw_p:
                 return
             norm = os.path.normpath(raw_p.strip()).replace('\\', '/').lstrip('/')
-            used_paths.add(norm.lower())
+            used_paths.add(_norm_key(norm))
             p = Path(raw_p)
             if p.is_absolute():
-                used_paths.add(str(p.resolve()).lower())
+                p_res = p.resolve()
+                used_paths.add(_norm_key(str(p_res)))
                 try:
-                    used_paths.add(p.resolve().relative_to(self.mp3_dir).as_posix().lower())
+                    used_paths.add(_norm_key(p_res.relative_to(self.mp3_dir).as_posix()))
                 except Exception:
                     pass
-                try:
-                    used_paths.add(p.resolve().relative_to(lib_root).as_posix().lower())
-                except Exception:
-                    pass
+                for root_cand in (lib_root, legacy_root):
+                    try:
+                        used_paths.add(_norm_key(p_res.relative_to(root_cand).as_posix()))
+                    except Exception:
+                        pass
             else:
-                cand_lib = (lib_root / norm).resolve()
-                used_paths.add(str(cand_lib).lower())
-                cand_mp3 = (self.mp3_dir / norm).resolve()
-                used_paths.add(str(cand_mp3).lower())
+                for root_cand in (lib_root, legacy_root, self.mp3_dir):
+                    cand = (root_cand / norm).resolve()
+                    used_paths.add(_norm_key(str(cand)))
 
         # 1. Crates v3 (.crate) usando parser centralizado de crate_ops
         subcrates_dir = self.serato_dir / "Subcrates"
@@ -131,12 +149,16 @@ class UnusedFilesScanner:
             return {"sucesso": False, "erro": f"Diretório de músicas inválido: {self.mp3_dir}"}
 
         used_tracks = self._collect_serato_tracks()
-        lib_root = library_root_for(self.serato_dir) if library_root_for else self.serato_dir.parent
+        lib_root = self._resolve_lib_root()
         unused_files = []
         total_unused_bytes = 0
         total_scanned_files = 0
 
-        for root, _, files in os.walk(str(self.mp3_dir)):
+        for root, dirnames, files in os.walk(str(self.mp3_dir)):
+            dirnames[:] = [
+                d for d in dirnames
+                if not d.startswith('.') and d != self.QUARANTINE_DIR_NAME
+            ]
             if '/.' in root or '\\.' in root:
                 continue
             for f in files:
@@ -148,16 +170,17 @@ class UnusedFilesScanner:
 
                 total_scanned_files += 1
                 full_path = (Path(root) / f).resolve()
-                rel_mp3 = full_path.relative_to(self.mp3_dir).as_posix().lower()
+                full_key = _norm_key(str(full_path))
+                rel_mp3 = _norm_key(full_path.relative_to(self.mp3_dir).as_posix())
                 rel_lib = ""
                 try:
-                    rel_lib = full_path.relative_to(lib_root).as_posix().lower()
+                    rel_lib = _norm_key(full_path.relative_to(lib_root).as_posix())
                 except Exception:
                     pass
 
-                # Casamento apenas por caminho exato/relativo (nunca por basename isolado)
+                # Casamento apenas por caminho exato/relativo normalizado em NFC (nunca por basename isolado)
                 if (
-                    str(full_path).lower() not in used_tracks
+                    full_key not in used_tracks
                     and rel_mp3 not in used_tracks
                     and (not rel_lib or rel_lib not in used_tracks)
                 ):
