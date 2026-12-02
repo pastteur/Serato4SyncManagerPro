@@ -615,7 +615,31 @@ def restore_master_database(backup_path_str: str):
         return {"sucesso": False, "erro": f"Erro ao restaurar: {e}"}
 
 
-def clean_track_name(filename_no_ext: str, rel_folder: str = "", existing_artist: str = "", existing_title: str = "", existing_album: str = ""):
+def discover_known_crates(base_path: Path) -> set:
+    """Descobre os nomes normalizados de todas as crates raiz da biblioteca para limpeza de movimentações internas."""
+    known = set()
+    try:
+        if base_path and base_path.exists():
+            for entry in base_path.iterdir():
+                if entry.is_dir() and not entry.name.startswith('.') and not entry.name.startswith('_'):
+                    norm = unicodedata.normalize('NFC', entry.name).lower().replace('_', ' ').strip()
+                    if norm:
+                        known.add(norm)
+                        known.add(norm.replace(' ', ''))
+            subcrates_dir = base_path / "_Serato_" / "Subcrates"
+            if subcrates_dir.exists():
+                for cf in subcrates_dir.glob("*.crate"):
+                    root_name = cf.stem.split("%%")[0]
+                    norm = unicodedata.normalize('NFC', root_name).lower().replace('_', ' ').strip()
+                    if norm:
+                        known.add(norm)
+                        known.add(norm.replace(' ', ''))
+    except Exception:
+        pass
+    return known
+
+
+def clean_track_name(filename_no_ext: str, rel_folder: str = "", existing_artist: str = "", existing_title: str = "", existing_album: str = "", known_crates: set = None):
     """
     Higieniza nomes de faixas e títulos preservando 100% de versões/remixes/feats,
     e detecta Crate Raiz (ex: Axé, Funk, Sertanejo, Pop Rock) e Álbum.
@@ -701,6 +725,15 @@ def clean_track_name(filename_no_ext: str, rel_folder: str = "", existing_artist
         if crate_norm_lower and (p_norm == crate_norm_lower or p_norm == crate_norm_lower.replace(' ', '')):
             continue
         non_crate_parts.append(p)
+
+    # 8b. Remove crate antiga no final do nome (após o último hífen) caso a faixa tenha sido movimentada internamente
+    if known_crates:
+        while len(non_crate_parts) >= 3:
+            last_norm = unicodedata.normalize('NFC', non_crate_parts[-1]).lower().replace('_', ' ').strip()
+            if last_norm in known_crates or last_norm.replace(' ', '') in known_crates:
+                non_crate_parts.pop()
+            else:
+                break
 
     # 9. Deduplica partes repetidas consecutivas ou cíclicas mantendo a ordem original
     unique_parts = []
@@ -798,6 +831,13 @@ def clean_track_name(filename_no_ext: str, rel_folder: str = "", existing_artist
 
     if clean_ex_tit and (clean_ex_tit.lower() == filename_no_ext.lower() or clean_ex_tit.lower() == text.lower()):
         clean_ex_tit = ""
+
+    # Se o nome do arquivo já carregava o álbum no final (de uma renomeação 'full' anterior), remove do título
+    if len(unique_parts) >= 3 and clean_ex_alb:
+        last_u_norm = unicodedata.normalize('NFC', unique_parts[-1]).lower().strip()
+        alb_u_norm = unicodedata.normalize('NFC', clean_ex_alb).lower().strip()
+        if last_u_norm == alb_u_norm:
+            unique_parts.pop()
 
     # Determina partes base a partir de unique_parts
     if len(unique_parts) >= 3:
@@ -945,18 +985,18 @@ def clean_track_name(filename_no_ext: str, rel_folder: str = "", existing_artist
 
     # Formatos de Nomenclatura para o DJ escolher:
     fmt_dj = f"{artist} - {title}".strip(" -") if artist else title
-    fmt_crate = f"{artist} - {title} - {crate_raiz}".strip(" -") if crate_raiz else fmt_dj
+    fmt_crate = f"{fmt_dj} - {crate_raiz}".strip(" -") if crate_raiz else fmt_dj
 
     extra_parts = []
-    if crate_raiz:
-        extra_parts.append(crate_raiz)
     if album and album.lower() != crate_raiz.lower() and album.lower() not in title.lower():
         extra_parts.append(album)
+    if crate_raiz:
+        extra_parts.append(crate_raiz)
 
     if extra_parts:
-        fmt_completo = f"{artist} - {title} - {' - '.join(extra_parts)}".strip(" -")
+        fmt_completo = f"{fmt_dj} - {' - '.join(extra_parts)}".strip(" -")
     else:
-        fmt_completo = fmt_crate
+        fmt_completo = fmt_dj
 
     # Trava matemática anti-estouro de nome de arquivo no APFS (max 180 chars para stem)
     if len(fmt_completo) > 180:
@@ -1039,6 +1079,8 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
     if not base_path.exists():
         return {"sucesso": False, "erro": f"Pasta não encontrada: {base_path}"}
 
+    known_crates = discover_known_crates(base_path)
+
     items = []
     total_found = 0
     total_dirty = 0
@@ -1115,7 +1157,7 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                     continue
 
                 name_no_ext = Path(f).stem
-                clean_quick = clean_track_name(name_no_ext, rel_folder=rel_folder)
+                clean_quick = clean_track_name(name_no_ext, rel_folder=rel_folder, known_crates=known_crates)
 
                 clean_dj = f"{clean_quick['fmt_dj']}{ext}"
                 clean_crate = f"{clean_quick['fmt_crate']}{ext}"
@@ -1128,9 +1170,9 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                 else:
                     clean_target_name = clean_full
 
-                # Uma faixa já tem o nome limpo no disco se bate com qualquer um dos padrões oficiais válidos
+                # Uma faixa já tem o nome limpo no disco apenas se bate com o padrão selecionado em naming_mode
                 f_norm = unicodedata.normalize('NFC', f)
-                is_name_clean = (f_norm == clean_dj or f_norm == clean_crate or f_norm == clean_full)
+                is_name_clean = (f_norm == clean_target_name)
 
                 # Identifica se é uma duplicata física legítima no disco com sufixo (1), (2) ou "- cópia"
                 is_collision_duplicate = False
@@ -1141,7 +1183,7 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                         base_candidate = Path(root) / f"{base_name_stem}{ext}"
                         if base_candidate.exists() and not os.path.samefile(Path(root) / f, base_candidate):
                             base_norm = unicodedata.normalize('NFC', f"{base_name_stem}{ext}")
-                            if base_norm == clean_dj or base_norm == clean_crate or base_norm == clean_full:
+                            if base_norm == clean_target_name:
                                 is_collision_duplicate = True
                                 is_name_clean = True
 
@@ -1152,7 +1194,7 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                 if total_found > offset and len(items) < effective_limit:
                     full_path = Path(root) / f
 
-                    if is_name_clean:
+                    if is_name_clean and naming_mode != 'full':
                         # Otimização ultrarrápida: se o arquivo já está 100% no padrão limpo,
                         # aproveita os metadados higienizados sem leitura redundante de disco com mutagen
                         clean_res = clean_quick
@@ -1212,7 +1254,8 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                             rel_folder=rel_folder,
                             existing_artist=artist_current,
                             existing_title=title_current,
-                            existing_album=album_current
+                            existing_album=album_current,
+                            known_crates=known_crates
                         )
                         final_bpm = bpm_current or clean_res["detected_bpm"]
                         final_key = key_current or clean_res["detected_key"]
@@ -1229,7 +1272,7 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                         item_target = item_clean_full
 
                     f_norm = unicodedata.normalize('NFC', f)
-                    is_item_name_clean = (f_norm == item_clean_dj or f_norm == item_clean_crate or f_norm == item_clean_full or is_collision_duplicate)
+                    is_item_name_clean = (f_norm == item_target or is_collision_duplicate)
 
                     if artist_current and title_current:
                         seed_tag_cache(title_current, artist_current)
@@ -1548,6 +1591,8 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
         print(json.dumps({"tipo": "fim", "sucesso": False, "erro": f"Pasta não encontrada: {base_path}"}, ensure_ascii=False), flush=True)
         return
 
+    known_crates = discover_known_crates(base_path)
+
     target_dir = base_path
     if crate_raiz:
         target_dir = base_path / crate_raiz
@@ -1582,14 +1627,21 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
                     continue
 
                 name_no_ext = Path(f).stem
-                clean_quick = clean_track_name(name_no_ext, rel_folder=rel_folder)
+                clean_quick = clean_track_name(name_no_ext, rel_folder=rel_folder, known_crates=known_crates)
 
                 clean_dj = f"{clean_quick['fmt_dj']}{ext}"
                 clean_crate = f"{clean_quick['fmt_crate']}{ext}"
                 clean_full = f"{clean_quick['fmt_completo']}{ext}"
 
+                if naming_mode == 'dj':
+                    target_name = clean_dj
+                elif naming_mode == 'crate':
+                    target_name = clean_crate
+                else:
+                    target_name = clean_full
+
                 f_norm = unicodedata.normalize('NFC', f)
-                is_name_clean = (f_norm == clean_dj or f_norm == clean_crate or f_norm == clean_full)
+                is_name_clean = (f_norm == target_name)
 
                 # Identifica se é uma duplicata física legítima no disco com sufixo (1), (2) ou "- cópia"
                 is_collision_duplicate = False
@@ -1600,21 +1652,15 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
                         base_candidate = Path(root) / f"{base_name_stem}{ext}"
                         if base_candidate.exists() and not os.path.samefile(Path(root) / f, base_candidate):
                             base_norm = unicodedata.normalize('NFC', f"{base_name_stem}{ext}")
-                            if base_norm == clean_dj or base_norm == clean_crate or base_norm == clean_full:
+                            if base_norm == target_name:
                                 is_collision_duplicate = True
                                 is_name_clean = True
 
-                if naming_mode == 'dj':
-                    target_name = clean_dj
-                elif naming_mode == 'crate':
-                    target_name = clean_crate
-                else:
-                    target_name = clean_full
-
                 needs_rename = (rename_files and f_norm != target_name and not is_collision_duplicate)
                 needs_clean = not is_name_clean
+                needs_album_check = (naming_mode == 'full' and rename_files and not is_collision_duplicate)
 
-                if needs_clean or needs_rename:
+                if needs_clean or needs_rename or needs_album_check:
                     files_to_process.append((Path(root) / f, rel_folder, f, ext))
 
     total = len(files_to_process)
@@ -1651,7 +1697,8 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
                 rel_folder=rel_folder,
                 existing_artist=artist_current,
                 existing_title=title_current,
-                existing_album=album_current
+                existing_album=album_current,
+                known_crates=known_crates
             )
 
             # Escolhe nomenclatura conforme o modo selecionado

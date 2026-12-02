@@ -43,6 +43,14 @@ except ImportError:
     TaxonomyCleaner = None
 
 try:
+    from tag_doctor import clean_track_name, discover_known_crates, sync_sound_seal_rename
+except ImportError:
+    clean_track_name = None
+    discover_known_crates = None
+    def sync_sound_seal_rename(old_p: str, new_p: str):
+        pass
+
+try:
     from journal import calc_file_sha256, calc_audio_tail_sha256, read_leading_id3
 except ImportError:
     def calc_file_sha256(filepath: str) -> str:
@@ -386,6 +394,18 @@ class RecipeEngine:
         session_id = str(uuid.uuid4())
         now_str = datetime.now().isoformat()
         params = params or {}
+        mp3_path_str = params.get("mp3_path", "")
+        naming_mode = params.get("naming_mode", "crate") or "crate"
+        rename_files = bool(params.get("rename_files", False))
+
+        base_path: Optional[Path] = None
+        known_crates: set = set()
+        if mp3_path_str:
+            cand_base = Path(os.path.expanduser(mp3_path_str)).resolve()
+            if cand_base.exists():
+                base_path = cand_base
+                if discover_known_crates:
+                    known_crates = discover_known_crates(base_path)
 
         planned_changes = []
         errors = []
@@ -420,6 +440,7 @@ class RecipeEngine:
             new_artist = old_state["artist"]
             new_remixer = old_state["remixer"]
             new_genre = old_state["genre"]
+            new_filename = unicodedata.normalize('NFC', path.name)
 
             # Roteamento dos Smart Fixes e Receitas
             if recipe_name == "swap_artist_title":
@@ -494,7 +515,40 @@ class RecipeEngine:
                         new_artist = smart_remove_common_text(old_state["artist"], txt)
 
             elif recipe_name in ("genre_cleanup", "clean_genre"):
-                if TaxonomyCleaner:
+                rel_folder = ""
+                if base_path is not None:
+                    try:
+                        rel_cand = os.path.relpath(str(path.parent), str(base_path))
+                        if rel_cand != "." and not rel_cand.startswith(".."):
+                            rel_folder = rel_cand
+                    except Exception:
+                        rel_folder = ""
+
+                if clean_track_name is not None and rel_folder:
+                    clean_res = clean_track_name(
+                        path.stem,
+                        rel_folder=rel_folder,
+                        existing_artist=old_state["artist"],
+                        existing_title=old_state["title"],
+                        existing_album=old_state["album"],
+                        known_crates=known_crates
+                    )
+                    crate_raiz = clean_res.get("crate_raiz", "")
+                    if crate_raiz:
+                        new_genre = crate_raiz
+                    elif TaxonomyCleaner:
+                        new_genre = TaxonomyCleaner.clean_genre(old_state["genre"])
+
+                    if naming_mode == "dj":
+                        target_stem = clean_res.get("fmt_dj", "")
+                    elif naming_mode == "full":
+                        target_stem = clean_res.get("fmt_completo", "")
+                    else:
+                        target_stem = clean_res.get("fmt_crate", "")
+
+                    if target_stem:
+                        new_filename = unicodedata.normalize('NFC', f"{target_stem}{path.suffix}")
+                elif TaxonomyCleaner:
                     new_genre = TaxonomyCleaner.clean_genre(old_state["genre"])
 
             elif recipe_name in ("artist_cleanup", "clean_artist"):
@@ -506,7 +560,14 @@ class RecipeEngine:
                 break
 
             # Se não houve modificação de fato, pula ANTES de calcular hash SHA-256
-            if new_title == old_state["title"] and new_artist == old_state["artist"] and new_remixer == old_state["remixer"] and new_genre == old_state["genre"]:
+            has_name_change = (new_filename != unicodedata.normalize('NFC', path.name))
+            if (
+                new_title == old_state["title"]
+                and new_artist == old_state["artist"]
+                and new_remixer == old_state["remixer"]
+                and new_genre == old_state["genre"]
+                and not (has_name_change and (dry_run or rename_files))
+            ):
                 continue
 
             if dry_run:
@@ -525,6 +586,7 @@ class RecipeEngine:
                 "new_artist": new_artist,
                 "new_remixer": new_remixer,
                 "new_genre": new_genre,
+                "new_filename": new_filename,
             })
 
         # MODO PRÉVIA (DRY RUN)
@@ -540,6 +602,8 @@ class RecipeEngine:
                     {
                         "arquivo": str(c["path"]),
                         "nome": c["path"].name,
+                        "arquivo_atual": c["path"].name,
+                        "arquivo_proposto": c["new_filename"],
                         "antigo": {"titulo": c["old_state"]["title"], "artista": c["old_state"]["artist"], "remixer": c["old_state"]["remixer"], "genero": c["old_state"]["genre"]},
                         "proposto": {"titulo": c["new_title"], "artista": c["new_artist"], "remixer": c["new_remixer"], "genero": c["new_genre"]},
                         "pre_hash": c["pre_hash"]
@@ -606,7 +670,32 @@ class RecipeEngine:
                         del audio["TCON"]
 
                 audio.save(str(path), v2_version=3)
-                post_hash = calc_file_sha256(str(path))
+                final_path = path
+
+                # Renomeação física opcional no disco (ex: genre_cleanup)
+                target_fn = c.get("new_filename", "")
+                if rename_files and target_fn and target_fn != unicodedata.normalize('NFC', path.name):
+                    if '..' not in target_fn and '/' not in target_fn and '\\' not in target_fn:
+                        dest_path = path.parent / target_fn
+                        if dest_path != path:
+                            is_same_file = False
+                            try:
+                                if dest_path.exists():
+                                    is_same_file = os.path.samefile(path, dest_path)
+                            except Exception:
+                                pass
+                            if not dest_path.exists() or is_same_file:
+                                if is_same_file:
+                                    tmp_ren = path.parent / f".tmp_{abs(hash(str(path)))}.tmp"
+                                    path.rename(tmp_ren)
+                                    tmp_ren.rename(dest_path)
+                                else:
+                                    path.rename(dest_path)
+                                sync_sound_seal_rename(str(path), str(dest_path))
+                                final_path = dest_path
+                                c["old_state"]["new_filepath"] = str(dest_path)
+
+                post_hash = calc_file_sha256(str(final_path))
                 modified_files.append((c, post_hash))
 
             # Atualiza status dos snapshots para 'committed'
@@ -614,9 +703,9 @@ class RecipeEngine:
                 cursor = conn.cursor()
                 for c, post_h in modified_files:
                     cursor.execute("""
-                        UPDATE recipe_snapshots SET post_hash = ?, status = 'committed'
+                        UPDATE recipe_snapshots SET post_hash = ?, old_state_json = ?, status = 'committed'
                         WHERE session_id = ? AND filepath = ?;
-                    """, (post_h, session_id, str(c["path"])))
+                    """, (post_h, json.dumps(c["old_state"]), session_id, str(c["path"])))
                 cursor.execute("""
                     UPDATE recipe_sessions SET status = 'committed' WHERE session_id = ?;
                 """, (session_id,))
@@ -699,14 +788,16 @@ class RecipeEngine:
             errors = []
 
             for s in snaps:
-                path = Path(s["filepath"])
+                orig_path = Path(s["filepath"])
+                old_state = json.loads(s["old_state_json"])
+                renamed_str = old_state.get("new_filepath")
+                path = Path(renamed_str) if (renamed_str and Path(renamed_str).is_file()) else orig_path
                 if not path.is_file():
                     errors.append(f"Arquivo não encontrado: {path.name}")
                     continue
 
                 raw_bytes = bytes(s["raw_id3_bytes"]) if s["raw_id3_bytes"] else None
                 pre_hash = s["pre_hash"]
-                old_state = json.loads(s["old_state_json"])
 
                 try:
                     # Restauração integral dos bytes ID3 anteriores
@@ -741,6 +832,10 @@ class RecipeEngine:
 
                         audio.save(str(path), v2_version=3)
 
+                    if path != orig_path and not orig_path.exists():
+                        path.rename(orig_path)
+                        sync_sound_seal_rename(str(path), str(orig_path))
+
                     restored_count += 1
                 except Exception as e:
                     errors.append(f"Erro ao restaurar {path.name}: {e}")
@@ -767,6 +862,9 @@ def main():
     parser.add_argument("--param", type=str, default="", help="Parâmetro textual opcional (ex: texto a remover)")
     parser.add_argument("--undo", action="store_true", help="Desfaz a última receita aplicada")
     parser.add_argument("--dry-run", action="store_true", help="Gera prévia das alterações sem modificar arquivos em disco")
+    parser.add_argument("--mp3-path", type=str, default="", help="Pasta raiz da biblioteca MP3 para resolução de crates")
+    parser.add_argument("--naming-mode", type=str, default="crate", choices=["full", "crate", "dj"], help="Formato de nomenclatura")
+    parser.add_argument("--rename-files", action="store_true", help="Renomeia os arquivos no disco conforme o formato")
 
     args = parser.parse_args()
     engine = RecipeEngine()
@@ -793,6 +891,12 @@ def main():
         params = {}
         if args.param:
             params["text"] = args.param
+        if args.mp3_path:
+            params["mp3_path"] = args.mp3_path
+        if args.naming_mode:
+            params["naming_mode"] = args.naming_mode
+        if args.rename_files:
+            params["rename_files"] = True
         res = engine.apply_recipe(args.recipe, target_files, params, dry_run=args.dry_run)
         print(json.dumps(res, ensure_ascii=False))
         return

@@ -4103,6 +4103,9 @@ mod commands {
         files: Vec<String>,
         param: Option<String>,
         dry_run: Option<bool>,
+        mp3_path: Option<String>,
+        naming_mode: Option<String>,
+        rename_files: Option<bool>,
     ) -> Result<String, String> {
         let is_dry_run = dry_run.unwrap_or(false);
         let _guard = if !is_dry_run {
@@ -4120,6 +4123,21 @@ mod commands {
                     args.push("--param".into());
                     args.push(p);
                 }
+            }
+            if let Some(mp) = mp3_path {
+                if !mp.trim().is_empty() {
+                    args.push("--mp3-path".into());
+                    args.push(mp);
+                }
+            }
+            if let Some(nm) = naming_mode {
+                if !nm.trim().is_empty() {
+                    args.push("--naming-mode".into());
+                    args.push(nm);
+                }
+            }
+            if rename_files.unwrap_or(false) {
+                args.push("--rename-files".into());
             }
             let mut _tmp_guard: Option<TempFileCleanup> = None;
             if files.len() > 30 {

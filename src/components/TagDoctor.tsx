@@ -60,6 +60,8 @@ interface SmartFixDef {
 interface SmartFixPreviewItem {
   antigo: { titulo: string; artista: string; remixer: string; genero: string };
   proposto: { titulo: string; artista: string; remixer: string; genero: string };
+  arquivo_atual?: string;
+  arquivo_proposto?: string;
 }
 
 const SMART_FIXES_LIST: SmartFixDef[] = [
@@ -758,7 +760,10 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
         recipeName: fix.id,
         files: allFiles,
         param: param || null,
-        dryRun: true
+        dryRun: true,
+        mp3Path: mp3Path || null,
+        namingMode,
+        renameFiles: renameFilesOnDisk
       });
       const data = JSON.parse(resJson);
       if (data.sucesso) {
@@ -772,7 +777,9 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
             if (it.arquivo) {
               matches.set(it.arquivo, {
                 antigo: it.antigo || { titulo: '', artista: '', remixer: '', genero: '' },
-                proposto: it.proposto || { titulo: '', artista: '', remixer: '', genero: '' }
+                proposto: it.proposto || { titulo: '', artista: '', remixer: '', genero: '' },
+                arquivo_atual: it.arquivo_atual,
+                arquivo_proposto: it.arquivo_proposto
               });
             }
           }
@@ -832,7 +839,10 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
             recipeName,
             files: targetFiles,
             param: param || null,
-            dryRun: false
+            dryRun: false,
+            mp3Path: mp3Path || null,
+            namingMode,
+            renameFiles: renameFilesOnDisk
           });
           const data = JSON.parse(resJson);
           if (data.sucesso) {
@@ -1355,7 +1365,7 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
               className="bg-serato-dark border border-serato-cardBorder text-serato-cyan text-xs font-semibold rounded px-1.5 py-0.5 focus:outline-none cursor-pointer max-w-[180px]"
             >
               <option value="crate">📂 Artista - Título - Crate</option>
-              <option value="full">🌟 Artista - Título - Crate - Álbum</option>
+              <option value="full">🌟 Artista - Título - Álbum - Crate</option>
               <option value="dj">🎵 Artista - Título Clássico</option>
             </select>
           </div>
@@ -1763,9 +1773,15 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
                               <span className="text-[9px] px-1 py-0.1 bg-purple-950/80 text-purple-300 border border-purple-700/60 rounded font-sans font-bold shrink-0">
                                 Smart Fix
                               </span>
-                              <span className="font-mono text-slate-400 truncate">
-                                Antes: {sfMatch.antigo.artista || '—'} - {sfMatch.antigo.titulo || '—'}
-                              </span>
+                              {sfMatch.arquivo_proposto && sfMatch.arquivo_proposto !== sfMatch.arquivo_atual ? (
+                                <span className="font-mono text-emerald-300 font-semibold truncate">
+                                  Novo: {sfMatch.arquivo_proposto}
+                                </span>
+                              ) : (
+                                <span className="font-mono text-slate-400 truncate">
+                                  Antes: {sfMatch.antigo.artista || '—'} - {sfMatch.antigo.titulo || '—'}
+                                </span>
+                              )}
                             </>
                           ) : (
                             <>
