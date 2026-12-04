@@ -3774,10 +3774,14 @@ mod commands {
                     }
                     Ok(Err(_)) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        // Se acumulou arquivos e passou pelo menos 1.5s de silêncio, emite o debounce para o front
+                        // Se acumulou arquivos e passou pelo menos 1.5s de silêncio, marca stale no índice SQLite e emite o debounce para o front
                         if !pending_files.is_empty() && last_event_time.elapsed() >= Duration::from_millis(1500) {
+                            let mut unique_files: Vec<String> = Vec::new();
                             let mut unique_exts: Vec<String> = Vec::new();
                             for f in &pending_files {
+                                if !unique_files.contains(f) {
+                                    unique_files.push(f.clone());
+                                }
                                 if let Some(ext) = Path::new(f).extension().and_then(|e| e.to_str()) {
                                     let ext_upper = ext.to_uppercase();
                                     if !unique_exts.contains(&ext_upper) {
@@ -3786,9 +3790,22 @@ mod commands {
                                 }
                             }
 
+                            // Atualiza índice SQLite incremental em background sem bloquear a UI
+                            if let Ok(mut cmd) = find_python_cmd(Some(&app_handle), "tag_index_db.py") {
+                                let tmp_path = std::env::temp_dir().join(format!("tag_stale_{}.json", generate_operacao_id()));
+                                if let Ok(json_str) = serde_json::to_string(&unique_files) {
+                                    if std::fs::write(&tmp_path, json_str).is_ok() {
+                                        let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+                                        cmd.arg("--mark-stale");
+                                        cmd.arg(&tmp_path);
+                                        let _ = cmd.output();
+                                    }
+                                }
+                            }
+
                             let payload = FsChangeEvent {
                                 folder: folder_for_event.clone(),
-                                count: pending_files.len(),
+                                count: unique_files.len(),
                                 extensions: unique_exts,
                             };
 
@@ -4099,7 +4116,8 @@ mod commands {
     #[tauri::command]
     pub async fn apply_recipe(
         app: AppHandle,
-        recipe_name: String,
+        recipe_name: Option<String>,
+        recipes: Option<Vec<String>>,
         files: Vec<String>,
         param: Option<String>,
         dry_run: Option<bool>,
@@ -4114,7 +4132,25 @@ mod commands {
             None
         };
         tauri::async_runtime::spawn_blocking(move || {
-            let mut args = vec!["--recipe".into(), recipe_name];
+            let mut args: Vec<String> = Vec::new();
+            if let Some(r_list) = recipes {
+                let cleaned: Vec<String> = r_list.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                if !cleaned.is_empty() {
+                    args.push("--recipes".into());
+                    args.push(cleaned.join(","));
+                }
+            }
+            if args.is_empty() {
+                if let Some(rn) = recipe_name {
+                    if !rn.trim().is_empty() {
+                        args.push("--recipe".into());
+                        args.push(rn);
+                    }
+                }
+            }
+            if args.is_empty() {
+                return Err("Nenhuma receita informada.".to_string());
+            }
             if is_dry_run {
                 args.push("--dry-run".into());
             }

@@ -40,6 +40,23 @@ if _VENDOR_DIR.is_dir() and str(_VENDOR_DIR) not in sys.path:
     sys.path.insert(0, str(_VENDOR_DIR))
 
 try:
+    from tag_index_db import (
+        extract_tags_from_disk,
+        get_cached_tracks_by_root,
+        norm_path as index_norm_path,
+        remove_paths as index_remove_paths,
+        sync_rename_in_index,
+        upsert_tracks_batch,
+    )
+except ImportError:
+    extract_tags_from_disk = None
+    get_cached_tracks_by_root = None
+    index_norm_path = None
+    index_remove_paths = None
+    sync_rename_in_index = None
+    upsert_tracks_batch = None
+
+try:
     import mutagen
     from mutagen.easyid3 import EasyID3
     from mutagen.id3 import ID3, TIT2, TPE1, TALB, TCON, TBPM, TKEY
@@ -1081,6 +1098,18 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
 
     known_crates = discover_known_crates(base_path)
 
+    cached_map = {}
+    if get_cached_tracks_by_root is not None:
+        try:
+            cached_map = get_cached_tracks_by_root(str(base_path))
+        except Exception:
+            cached_map = {}
+
+    records_to_upsert = []
+    seen_norm_paths = set()
+    cache_hits = 0
+    cache_misses = 0
+
     items = []
     total_found = 0
     total_dirty = 0
@@ -1193,61 +1222,137 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                 # Apenas lê tags ID3 pesadas via mutagen para os itens da página atual
                 if total_found > offset and len(items) < effective_limit:
                     full_path = Path(root) / f
+                    p_norm = index_norm_path(str(full_path)) if index_norm_path else str(full_path)
+                    seen_norm_paths.add(p_norm)
 
-                    if is_name_clean and naming_mode != 'full':
+                    try:
+                        st = full_path.stat()
+                        mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                        file_size = int(st.st_size)
+                    except Exception:
+                        mtime_ns = 0
+                        file_size = 0
+
+                    cached_row = cached_map.get(p_norm) if cached_map else None
+                    is_cache_hit = (
+                        cached_row is not None
+                        and int(cached_row.get("stale", 0)) == 0
+                        and int(cached_row.get("mtime_ns", -1)) == mtime_ns
+                        and int(cached_row.get("file_size", -1)) == file_size
+                    )
+
+                    if is_cache_hit:
+                        cache_hits += 1
+                        artist_current = cached_row.get("artista_atual", "")
+                        title_current = cached_row.get("titulo_atual", "")
+                        album_current = cached_row.get("album_atual", "")
+                        genre_current = cached_row.get("genero_atual", "")
+                        bpm_current = cached_row.get("bpm_atual", "")
+                        key_current = cached_row.get("key_atual", "")
+                        clean_res = clean_track_name(
+                            name_no_ext,
+                            rel_folder=rel_folder,
+                            existing_artist=artist_current,
+                            existing_title=title_current,
+                            existing_album=album_current,
+                            known_crates=known_crates
+                        )
+                        final_bpm = bpm_current or clean_res["detected_bpm"]
+                        final_key = key_current or clean_res["detected_key"]
+                    elif is_name_clean and naming_mode != 'full' and cached_row is None:
                         # Otimização ultrarrápida: se o arquivo já está 100% no padrão limpo,
                         # aproveita os metadados higienizados sem leitura redundante de disco com mutagen
-                        clean_res = clean_quick
+                        cache_misses += 1
+                        clean_res = clean_track_name(
+                            name_no_ext,
+                            rel_folder=rel_folder,
+                            known_crates=known_crates
+                        )
                         artist_current = clean_quick["artist"]
                         title_current = clean_quick["title"]
                         album_current = clean_quick["album"]
                         genre_current = clean_quick["crate_raiz"]
                         final_bpm = clean_quick["detected_bpm"]
                         final_key = clean_quick["detected_key"]
+                        records_to_upsert.append({
+                            "path_norm": p_norm,
+                            "path_raw": str(full_path),
+                            "mp3_root": str(base_path),
+                            "crate_raiz": clean_res.get("crate_raiz", ""),
+                            "subcrate": Path(rel_folder).parts[1] if len(Path(rel_folder).parts) > 1 else "",
+                            "rel_folder": rel_folder,
+                            "filename": f,
+                            "ext": ext,
+                            "mtime_ns": mtime_ns,
+                            "file_size": file_size,
+                            "artista_atual": artist_current,
+                            "titulo_atual": title_current,
+                            "remixer_atual": "",
+                            "album_atual": album_current,
+                            "grouping_atual": "",
+                            "genero_atual": genre_current,
+                            "bpm_atual": final_bpm,
+                            "key_atual": final_key,
+                            "stale": 0,
+                        })
                     else:
-                        # Faixa com nome sujo/fora do padrão: lê mutagen para recuperar dados originais
-                        artist_current = ""
-                        title_current = ""
-                        album_current = ""
-                        genre_current = ""
-                        bpm_current = ""
-                        key_current = ""
+                        cache_misses += 1
+                        if extract_tags_from_disk is not None:
+                            disk_tags = extract_tags_from_disk(full_path)
+                            title_current = disk_tags["titulo_atual"]
+                            artist_current = disk_tags["artista_atual"]
+                            album_current = disk_tags["album_atual"]
+                            genre_current = disk_tags["genero_atual"]
+                            bpm_current = disk_tags["bpm_atual"]
+                            key_current = disk_tags["key_atual"]
+                            remixer_current = disk_tags["remixer_atual"]
+                            grouping_current = disk_tags["grouping_atual"]
+                        else:
+                            # Faixa com nome sujo/fora do padrão: lê mutagen para recuperar dados originais
+                            artist_current = ""
+                            title_current = ""
+                            album_current = ""
+                            genre_current = ""
+                            bpm_current = ""
+                            key_current = ""
+                            remixer_current = ""
+                            grouping_current = ""
 
-                        if mutagen:
-                            try:
-                                audio = mutagen.File(str(full_path))
-                                if audio is not None:
-                                    if 'TIT2' in audio:
-                                        title_current = str(audio['TIT2'])
-                                    elif 'title' in audio:
-                                        title_current = str(audio['title'][0])
+                            if mutagen:
+                                try:
+                                    audio = mutagen.File(str(full_path))
+                                    if audio is not None:
+                                        if 'TIT2' in audio:
+                                            title_current = str(audio['TIT2'])
+                                        elif 'title' in audio:
+                                            title_current = str(audio['title'][0])
 
-                                    if 'TPE1' in audio:
-                                        artist_current = str(audio['TPE1'])
-                                    elif 'artist' in audio:
-                                        artist_current = str(audio['artist'][0])
+                                        if 'TPE1' in audio:
+                                            artist_current = str(audio['TPE1'])
+                                        elif 'artist' in audio:
+                                            artist_current = str(audio['artist'][0])
 
-                                    if 'TALB' in audio:
-                                        album_current = str(audio['TALB'])
-                                    elif 'album' in audio:
-                                        album_current = str(audio['album'][0])
+                                        if 'TALB' in audio:
+                                            album_current = str(audio['TALB'])
+                                        elif 'album' in audio:
+                                            album_current = str(audio['album'][0])
 
-                                    if 'TCON' in audio:
-                                        genre_current = str(audio['TCON'])
-                                    elif 'genre' in audio:
-                                        genre_current = str(audio['genre'][0])
+                                        if 'TCON' in audio:
+                                            genre_current = str(audio['TCON'])
+                                        elif 'genre' in audio:
+                                            genre_current = str(audio['genre'][0])
 
-                                    if 'TBPM' in audio:
-                                        bpm_current = str(audio['TBPM'])
-                                    elif 'bpm' in audio:
-                                        bpm_current = str(audio['bpm'][0])
+                                        if 'TBPM' in audio:
+                                            bpm_current = str(audio['TBPM'])
+                                        elif 'bpm' in audio:
+                                            bpm_current = str(audio['bpm'][0])
 
-                                    if 'TKEY' in audio:
-                                        key_current = str(audio['TKEY'])
-                                    elif 'initialkey' in audio:
-                                        key_current = str(audio['initialkey'][0])
-                            except Exception:
-                                pass
+                                        if 'TKEY' in audio:
+                                            key_current = str(audio['TKEY'])
+                                        elif 'initialkey' in audio:
+                                            key_current = str(audio['initialkey'][0])
+                                except Exception:
+                                    pass
 
                         clean_res = clean_track_name(
                             name_no_ext,
@@ -1259,6 +1364,28 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                         )
                         final_bpm = bpm_current or clean_res["detected_bpm"]
                         final_key = key_current or clean_res["detected_key"]
+
+                        records_to_upsert.append({
+                            "path_norm": p_norm,
+                            "path_raw": str(full_path),
+                            "mp3_root": str(base_path),
+                            "crate_raiz": clean_res.get("crate_raiz", ""),
+                            "subcrate": Path(rel_folder).parts[1] if len(Path(rel_folder).parts) > 1 else "",
+                            "rel_folder": rel_folder,
+                            "filename": f,
+                            "ext": ext,
+                            "mtime_ns": mtime_ns,
+                            "file_size": file_size,
+                            "artista_atual": artist_current,
+                            "titulo_atual": title_current,
+                            "remixer_atual": remixer_current,
+                            "album_atual": album_current,
+                            "grouping_atual": grouping_current,
+                            "genero_atual": genre_current,
+                            "bpm_atual": final_bpm,
+                            "key_atual": final_key,
+                            "stale": 0,
+                        })
 
                     item_clean_dj = f"{clean_res['fmt_dj']}{ext}"
                     item_clean_crate = f"{clean_res['fmt_crate']}{ext}"
@@ -1334,6 +1461,28 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
                 if s.get("sound_copies_count", 1) > 1:
                     it["sha_verified"] = True
 
+    # Persiste atualizações incrementais e remove faixas excluídas do disco no índice SQLite
+    if upsert_tracks_batch is not None and records_to_upsert:
+        try:
+            upsert_tracks_batch(records_to_upsert)
+        except Exception:
+            pass
+
+    if (
+        index_remove_paths is not None
+        and cached_map
+        and not crate_raiz
+        and not subcrate
+        and not search_lower
+        and limit <= 0
+    ):
+        missing_paths = [p for p in cached_map.keys() if p not in seen_norm_paths]
+        if missing_paths:
+            try:
+                index_remove_paths(missing_paths)
+            except Exception:
+                pass
+
     # Se carregou toda a biblioteca (limit <= 0), garante que total_dirty seja 100% idêntico
     # à contagem real de items com precisa_limpeza para eliminar qualquer divergência entre botão e tabela
     if limit <= 0 and items:
@@ -1343,6 +1492,8 @@ def scan_audio_tags(mp3_dir_str: str, limit: int = 50, offset: int = 0, search_f
         "sucesso": True,
         "total_encontrados": total_found,
         "total_precisam_limpeza": total_dirty,
+        "cache_hits": cache_hits,
+        "cache_misses": cache_misses,
         "limite": limit,
         "offset": offset,
         "items": items
@@ -1548,6 +1699,12 @@ def apply_cleaned_tags(items_to_apply: list, rename_files_on_disk: bool = False,
                                     errors.append(f"Aviso: {file_path.name} é cópia acústica de {novo_caminho.name}.")
                             except Exception as e_ren:
                                 errors.append(f"Renomear {file_path.name}: {e_ren}")
+
+            if sync_rename_in_index is not None:
+                try:
+                    sync_rename_in_index(old_path_str, str(file_path))
+                except Exception:
+                    pass
 
             updated_count += 1
         except Exception as e:
@@ -1785,6 +1942,12 @@ def batch_apply_tags(mp3_dir_str: str, crate_raiz: str = "", subcrate: str = "",
                                 warnings.append(f"Aviso: {full_path.name} é cópia acústica de {dest_path.name}.")
                         except Exception as e_rename:
                             errors.append(f"Renomear {filename}: {e_rename}")
+
+            if sync_rename_in_index is not None:
+                try:
+                    sync_rename_in_index(old_path_str, str(file_path))
+                except Exception:
+                    pass
 
             updated_count += 1
         except Exception as e:

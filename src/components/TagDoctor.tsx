@@ -242,8 +242,11 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
   const [undoStatus, setUndoStatus] = useState<string | null>(null);
   const [isSmartFixRunning, setIsSmartFixRunning] = useState<boolean>(false);
   const [hoveredSmartFix, setHoveredSmartFix] = useState<SmartFixDef | null>(null);
+  const [selectedSmartFixes, setSelectedSmartFixes] = useState<string[]>([]);
+  const [smartFixParam, setSmartFixParam] = useState<string>('');
   const [smartFixPreview, setSmartFixPreview] = useState<{
     recipeName: string;
+    recipes: string[];
     label: string;
     description: string;
     param?: string;
@@ -352,7 +355,10 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
             .filter((it: TagDoctorItem) => it.precisa_limpeza)
             .map((it: TagDoctorItem) => it.id);
           setSelectedIds(new Set(dirtyOnPage));
-          onAddLog(`✅ Análise concluída: ${data.total_encontrados} faixas verificadas (${data.total_precisam_limpeza} precisam de ajuste).`);
+          const cacheInfo = typeof data.cache_hits === 'number'
+            ? ` (Cache SQLite: ${data.cache_hits} hits, ${data.cache_misses || 0} lidos do disco)`
+            : '';
+          onAddLog(`✅ Análise concluída: ${data.total_encontrados} faixas verificadas (${data.total_precisam_limpeza} precisam de ajuste)${cacheInfo}.`);
         } else {
           onAddLog(`❌ Erro no scanner de tags: ${data.erro}`);
         }
@@ -720,8 +726,37 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
     onAddLog(`📊 Planilha CSV exportada com sucesso: ${exportContext} salvas em "${filename}".`);
   };
 
-  // Pré-visualização de Smart Fixes Rápidos (Escaneia toda a biblioteca/escopo visível e exibe na tabela)
-  const handlePreviewSmartFix = async (fix: SmartFixDef, param?: string) => {
+  const STANDARD_SMART_FIX_PRESET = [
+    'fix_encoded',
+    'remove_urls',
+    'remove_promo',
+    'remove_garbage',
+    'replace_with_space',
+    'fix_casing',
+  ];
+
+  const handleToggleSmartFix = (fix: SmartFixDef) => {
+    if (fix.requiresParam) {
+      if (selectedSmartFixes.includes(fix.id)) {
+        setSelectedSmartFixes(prev => prev.filter(id => id !== fix.id));
+        setSmartFixParam('');
+      } else {
+        setCommonTextModalOpen(true);
+      }
+      return;
+    }
+    setSelectedSmartFixes(prev =>
+      prev.includes(fix.id) ? prev.filter(id => id !== fix.id) : [...prev, fix.id]
+    );
+  };
+
+  // Passo 1 do Smart Fix (Multi-filtro em passada única sobre índice SQLite)
+  const handlePreviewSmartFixes = async (recipesToRun: string[], param?: string) => {
+    if (recipesToRun.length === 0) {
+      alert('Selecione ao menos um filtro Smart Fix acima antes de analisar.');
+      return;
+    }
+
     const allFiles = items.map(it => it.caminho);
 
     if (allFiles.length === 0) {
@@ -743,9 +778,18 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
       return;
     }
 
-    const label = param ? `${fix.title} ("${param}")` : fix.title;
+    const selectedDefs = recipesToRun
+      .map(id => SMART_FIXES_LIST.find(f => f.id === id))
+      .filter((f): f is SmartFixDef => Boolean(f));
+    const label = selectedDefs.length === 1
+      ? (param ? `${selectedDefs[0].title} ("${param}")` : selectedDefs[0].title)
+      : `${selectedDefs.length} filtros combinados (${selectedDefs.map(d => d.shortLabel).join(' + ')})`;
+    const description = selectedDefs.length === 1
+      ? selectedDefs[0].description
+      : 'Execução combinada em passada única sobre o índice local.';
+
     setIsSmartFixRunning(true);
-    onAddLog(`🔍 Smart Fix '${label}': identificando faixas em ${allFiles.length.toLocaleString()} arquivo(s)...`);
+    onAddLog(`🔍 Smart Fix '${label}': analisando ${allFiles.length.toLocaleString()} faixa(s) via índice SQLite...`);
 
     const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
     if (!isTauri) {
@@ -757,7 +801,8 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const resJson = await invoke<string>('apply_recipe', {
-        recipeName: fix.id,
+        recipeName: recipesToRun[0],
+        recipes: recipesToRun,
         files: allFiles,
         param: param || null,
         dryRun: true,
@@ -768,9 +813,12 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
       const data = JSON.parse(resJson);
       if (data.sucesso) {
         const previewItens = Array.isArray(data.itens) ? data.itens : [];
+        const cacheInfo = typeof data.cache_hits === 'number'
+          ? ` [Cache: ${data.cache_hits} hits / ${data.cache_misses || 0} disco]`
+          : '';
         if (previewItens.length === 0) {
           setSmartFixPreview(null);
-          onAddLog(`ℹ️ Smart Fix '${label}': nenhuma faixa precisou deste ajuste entre ${allFiles.length.toLocaleString()} analisadas.`);
+          onAddLog(`ℹ️ Smart Fix '${label}': nenhuma faixa precisou deste ajuste entre ${allFiles.length.toLocaleString()} analisadas.${cacheInfo}`);
         } else {
           const matches = new Map<string, SmartFixPreviewItem>();
           for (const it of previewItens) {
@@ -785,16 +833,17 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
           }
           const matchedIds = items.filter(it => matches.has(it.caminho)).map(it => it.id);
           setSmartFixPreview({
-            recipeName: fix.id,
+            recipeName: recipesToRun.join('+'),
+            recipes: Array.isArray(data.recipes) ? data.recipes : recipesToRun,
             label,
-            description: fix.description,
+            description,
             param,
             totalScanned: allFiles.length,
             matches
           });
           setSelectedIds(new Set(matchedIds));
           setVisibleCount(Math.max(100, matchedIds.length));
-          onAddLog(`🎯 Smart Fix '${label}': ${matches.size} faixa(s) identificada(s) e exibida(s) na biblioteca abaixo para sua decisão.`);
+          onAddLog(`🎯 Smart Fix '${label}': ${matches.size} faixa(s) identificada(s) em passada única${cacheInfo}.`);
         }
       } else {
         const errDetail = data.erro || data.erros?.join(', ') || data.errors?.join(', ') || 'Erro desconhecido';
@@ -809,7 +858,7 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
     }
   };
 
-  // Executa de fato o Smart Fix apenas nas faixas selecionadas pelo usuário na tabela
+  // Executa de fato o Smart Fix apenas nas faixas selecionadas pelo usuário na tabela (escrita única)
   const handleExecuteSmartFixPreview = () => {
     if (!smartFixPreview) return;
     const targetFiles = items
@@ -821,22 +870,23 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
       return;
     }
 
-    const { recipeName, label, param } = smartFixPreview;
+    const { recipeName, recipes, label, param, matches } = smartFixPreview;
     setModalConfig({
       isOpen: true,
       title: `Aplicar Smart Fix: ${label}`,
-      message: `Deseja aplicar a correção '${label}' nas ${targetFiles.length} faixa(s) selecionada(s)?\n\nEssa operação grava apenas as tags selecionadas, possui histórico de Undo e preserva 100% dos seus Hot Cues no Serato.`,
+      message: `Deseja aplicar '${label}' nas ${targetFiles.length} faixa(s) selecionada(s)?\n\nCada arquivo será gravado apenas 1 vez com o resultado combinado, preservando 100% dos seus Hot Cues e com suporte a Undo.`,
       confirmText: 'APLICAR CORREÇÃO',
       variant: 'info',
       onConfirm: async () => {
         setModalConfig(prev => ({ ...prev, isOpen: false }));
         setIsSmartFixRunning(true);
-        onAddLog(`⚡ Aplicando Smart Fix '${label}' em ${targetFiles.length} faixa(s) selecionada(s)...`);
+        onAddLog(`⚡ Aplicando Smart Fix '${label}' em ${targetFiles.length} faixa(s) (escrita única)...`);
 
         try {
           const { invoke } = await import('@tauri-apps/api/core');
           const resJson = await invoke<string>('apply_recipe', {
             recipeName,
+            recipes,
             files: targetFiles,
             param: param || null,
             dryRun: false,
@@ -848,8 +898,27 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
           if (data.sucesso) {
             onAddLog(`✅ Smart Fix '${label}' aplicado com sucesso! (${data.affected_count || 0} alterados).`);
             setUndoStatus(`↩️ Desfazer '${label}'`);
+            const appliedSet = new Set(targetFiles);
+            setItems(prev =>
+              prev.map(it => {
+                if (!appliedSet.has(it.caminho)) return it;
+                const m = matches.get(it.caminho);
+                if (!m) return it;
+                const newFilename = renameFilesOnDisk && m.arquivo_proposto ? m.arquivo_proposto : it.arquivo_atual;
+                const newCaminho = renameFilesOnDisk && m.arquivo_proposto && it.pasta
+                  ? `${it.pasta}/${m.arquivo_proposto}`
+                  : it.caminho;
+                return {
+                  ...it,
+                  caminho: newCaminho,
+                  arquivo_atual: newFilename,
+                  titulo_atual: m.proposto.titulo || it.titulo_atual,
+                  artista_atual: m.proposto.artista || it.artista_atual,
+                  genero_atual: m.proposto.genero || it.genero_atual,
+                };
+              })
+            );
             setSmartFixPreview(null);
-            loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
           } else {
             const errDetail = data.erro || data.erros?.join(', ') || data.errors?.join(', ') || 'Erro desconhecido';
             onAddLog(`❌ Falha no Smart Fix: ${errDetail}`);
@@ -876,8 +945,10 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
       return;
     }
     setCommonTextModalOpen(false);
-    const fixDef = SMART_FIXES_LIST.find(f => f.id === 'remove_common_text')!;
-    handlePreviewSmartFix(fixDef, textToRemove);
+    setSmartFixParam(textToRemove);
+    setSelectedSmartFixes(prev =>
+      prev.includes('remove_common_text') ? prev : [...prev, 'remove_common_text']
+    );
   };
 
   const handleUndoSmartFix = async () => {
@@ -1225,7 +1296,8 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
             </div>
 
             {SMART_FIXES_LIST.map((fix) => {
-              const isActive = smartFixPreview?.recipeName === fix.id;
+              const isSelected = selectedSmartFixes.includes(fix.id);
+              const isInPreview = smartFixPreview?.recipes?.includes(fix.id);
               const baseClasses = fix.variant === 'cyan'
                 ? 'bg-cyan-950/80 hover:bg-cyan-900 text-serato-cyan border-cyan-800/80'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700';
@@ -1233,29 +1305,57 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
                 <button
                   key={fix.id}
                   type="button"
-                  onClick={() => {
-                    if (fix.requiresParam) {
-                      setCommonTextModalOpen(true);
-                    } else {
-                      handlePreviewSmartFix(fix);
-                    }
-                  }}
+                  onClick={() => handleToggleSmartFix(fix)}
                   onMouseEnter={() => setHoveredSmartFix(fix)}
                   onMouseLeave={() => setHoveredSmartFix(null)}
                   onFocus={() => setHoveredSmartFix(fix)}
                   onBlur={() => setHoveredSmartFix(null)}
                   disabled={isSmartFixRunning}
                   title={fix.description}
-                  className={`px-2 py-0.5 border rounded text-[10px] font-medium transition cursor-pointer disabled:opacity-50 ${
-                    isActive
-                      ? 'bg-purple-600/40 text-white border-purple-400 ring-1 ring-purple-400/60 shadow-sm'
+                  className={`px-2 py-0.5 border rounded text-[10px] font-medium transition cursor-pointer disabled:opacity-50 flex items-center gap-1 ${
+                    isSelected || isInPreview
+                      ? 'bg-purple-600/50 text-white border-purple-400 ring-1 ring-purple-400/70 shadow-sm'
                       : baseClasses
                   }`}
                 >
-                  {fix.icon ? `${fix.icon} ` : ''}{fix.shortLabel}
+                  <span className="text-[9px] opacity-80">{isSelected ? '☑' : '☐'}</span>
+                  <span>{fix.icon ? `${fix.icon} ` : ''}{fix.shortLabel}</span>
                 </button>
               );
             })}
+
+            <div className="flex items-center gap-1 ml-1">
+              <button
+                type="button"
+                onClick={() => setSelectedSmartFixes(STANDARD_SMART_FIX_PRESET)}
+                disabled={isSmartFixRunning}
+                className="px-2 py-0.5 bg-slate-900 hover:bg-slate-800 text-purple-300 border border-purple-700/60 rounded text-[10px] font-semibold transition cursor-pointer"
+                title="Seleciona os 6 filtros essenciais de higienização em lote"
+              >
+                ✨ Padrão
+              </button>
+              {selectedSmartFixes.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handlePreviewSmartFixes(selectedSmartFixes, smartFixParam || undefined)}
+                    disabled={isSmartFixRunning}
+                    className="px-2.5 py-0.5 bg-purple-600 hover:bg-purple-500 text-white rounded text-[10px] font-bold transition cursor-pointer shadow-sm disabled:opacity-50"
+                  >
+                    {isSmartFixRunning ? '⏳ Analisando...' : `⚡ Analisar (${selectedSmartFixes.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedSmartFixes([]); setSmartFixParam(''); }}
+                    disabled={isSmartFixRunning}
+                    className="px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded text-[10px] transition cursor-pointer"
+                    title="Limpar seleção de filtros"
+                  >
+                    Limpar
+                  </button>
+                </>
+              )}
+            </div>
 
             {undoStatus && (
               <button

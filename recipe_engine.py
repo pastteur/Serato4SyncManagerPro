@@ -43,6 +43,19 @@ except ImportError:
     TaxonomyCleaner = None
 
 try:
+    from tag_index_db import (
+        get_cached_tracks_for_paths,
+        norm_path as index_norm_path,
+        sync_rename_in_index,
+        upsert_tracks_batch,
+    )
+except ImportError:
+    get_cached_tracks_for_paths = None
+    index_norm_path = None
+    sync_rename_in_index = None
+    upsert_tracks_batch = None
+
+try:
     from tag_doctor import clean_track_name, discover_known_crates, sync_sound_seal_rename
 except ImportError:
     clean_track_name = None
@@ -389,8 +402,188 @@ class RecipeEngine:
                 pass
             conn.commit()
 
+    # Ordem canônica para pipeline multi-filtro em passada única
+    _RECIPE_ORDER = {
+        "fix_encoded": 10,
+        "remove_urls": 20,
+        "remove_promo": 30,
+        "remove_garbage": 40,
+        "remove_number_prefix": 50,
+        "remove_common_text": 60,
+        "replace_with_space": 70,
+        "strip_brackets": 80,
+        "strip_parentheses": 90,
+        "extract_artist_from_title": 100,
+        "extract_remixer": 110,
+        "extract_mix": 120,
+        "extract_mix_from_title": 120,
+        "add_mix_parentheses": 130,
+        "swap_artist_title": 140,
+        "artist_cleanup": 150,
+        "clean_artist": 150,
+        "title_case": 160,
+        "fix_casing": 160,
+        "smart_casing": 160,
+        "uppercase": 170,
+        "genre_cleanup": 180,
+        "clean_genre": 180,
+    }
+
+    @classmethod
+    def order_recipes_canonically(cls, recipes: List[str]) -> List[str]:
+        """Deduplica e ordena receitas na sequência ideal de higienização em passada única."""
+        seen = set()
+        unique = []
+        for r in recipes:
+            r_clean = (r or "").strip()
+            if r_clean and r_clean not in seen:
+                seen.add(r_clean)
+                unique.append(r_clean)
+        return sorted(unique, key=lambda name: cls._RECIPE_ORDER.get(name, 999))
+
+    @staticmethod
+    def _apply_single_recipe_step(
+        recipe_name: str,
+        cur: Dict[str, str],
+        path: Path,
+        base_path: Optional[Path],
+        known_crates: set,
+        naming_mode: str,
+        params: Dict[str, Any],
+    ) -> Optional[str]:
+        """Aplica uma única receita em memória sobre o dicionário `cur`."""
+        title_in = cur["title"]
+        artist_in = cur["artist"]
+        remixer_in = cur["remixer"]
+        genre_in = cur["genre"]
+
+        if recipe_name == "swap_artist_title":
+            cur["title"], cur["artist"] = artist_in, title_in
+
+        elif recipe_name in ("title_case", "fix_casing", "smart_casing"):
+            cur["title"] = smart_fix_casing(title_in)
+            if artist_in:
+                cur["artist"] = smart_fix_casing(artist_in)
+
+        elif recipe_name == "uppercase":
+            cur["title"] = title_in.upper()
+            if artist_in:
+                cur["artist"] = artist_in.upper()
+
+        elif recipe_name == "strip_brackets":
+            t = re.sub(r'\[.*?\]', '', title_in).strip()
+            cur["title"] = re.sub(r'\s+', ' ', t)
+
+        elif recipe_name == "strip_parentheses":
+            t = re.sub(r'\(.*?\)', '', title_in).strip()
+            cur["title"] = re.sub(r'\s+', ' ', t)
+
+        elif recipe_name == "replace_with_space":
+            cur["title"] = smart_replace_with_space(title_in)
+            if artist_in:
+                cur["artist"] = smart_replace_with_space(artist_in)
+
+        elif recipe_name == "fix_encoded":
+            cur["title"] = smart_fix_encoded(title_in)
+            if artist_in:
+                cur["artist"] = smart_fix_encoded(artist_in)
+
+        elif recipe_name == "extract_artist_from_title":
+            cur["title"], cur["artist"] = smart_extract_artist(title_in, artist_in)
+
+        elif recipe_name == "extract_remixer":
+            clean_title, extracted_rem = smart_extract_remixer(title_in)
+            if extracted_rem:
+                cur["remixer"] = extracted_rem
+                cur["title"] = clean_title
+
+        elif recipe_name in ("extract_mix", "extract_mix_from_title"):
+            cur["title"] = smart_extract_mix(title_in)
+
+        elif recipe_name == "add_mix_parentheses":
+            cur["title"] = smart_add_mix_parentheses(title_in)
+
+        elif recipe_name == "remove_garbage":
+            cur["title"] = smart_remove_garbage(title_in)
+            if artist_in:
+                cur["artist"] = smart_remove_garbage(artist_in)
+
+        elif recipe_name == "remove_promo":
+            cur["title"] = smart_remove_promo(title_in)
+            if artist_in:
+                cur["artist"] = smart_remove_promo(artist_in)
+
+        elif recipe_name == "remove_number_prefix":
+            cur["title"] = smart_remove_number_prefix(title_in)
+
+        elif recipe_name == "remove_urls":
+            cur["title"] = smart_remove_urls(title_in)
+            if artist_in:
+                cur["artist"] = smart_remove_urls(artist_in)
+
+        elif recipe_name == "remove_common_text":
+            txt = params.get("text", "")
+            if txt:
+                cur["title"] = smart_remove_common_text(title_in, txt)
+                if artist_in:
+                    cur["artist"] = smart_remove_common_text(artist_in, txt)
+
+        elif recipe_name in ("genre_cleanup", "clean_genre"):
+            rel_folder = ""
+            if base_path is not None:
+                try:
+                    rel_cand = os.path.relpath(str(path.parent), str(base_path))
+                    if rel_cand != "." and not rel_cand.startswith(".."):
+                        rel_folder = rel_cand
+                except Exception:
+                    rel_folder = ""
+
+            if clean_track_name is not None and rel_folder:
+                clean_res = clean_track_name(
+                    path.stem,
+                    rel_folder=rel_folder,
+                    existing_artist=artist_in,
+                    existing_title=title_in,
+                    existing_album=cur.get("album", ""),
+                    known_crates=known_crates
+                )
+                crate_raiz = clean_res.get("crate_raiz", "")
+                if crate_raiz:
+                    cur["genre"] = crate_raiz
+                elif TaxonomyCleaner:
+                    cur["genre"] = TaxonomyCleaner.clean_genre(genre_in)
+
+                if naming_mode == "dj":
+                    target_stem = clean_res.get("fmt_dj", "")
+                elif naming_mode == "full":
+                    target_stem = clean_res.get("fmt_completo", "")
+                else:
+                    target_stem = clean_res.get("fmt_crate", "")
+
+                if target_stem:
+                    cur["filename"] = unicodedata.normalize('NFC', f"{target_stem}{path.suffix}")
+            elif TaxonomyCleaner:
+                cur["genre"] = TaxonomyCleaner.clean_genre(genre_in)
+
+        elif recipe_name in ("artist_cleanup", "clean_artist"):
+            if TaxonomyCleaner:
+                cur["artist"] = TaxonomyCleaner.clean_artist(artist_in)
+
+        else:
+            return f"Receita desconhecida: {recipe_name}"
+        return None
+
     def apply_recipe(self, recipe_name: str, filepaths: List[str], params: Dict[str, Any] = None, dry_run: bool = False) -> Dict[str, Any]:
-        """Aplica a receita em lote registrando snapshot íntegro de cada arquivo ANTES de qualquer escrita."""
+        """Aplica uma receita em lote (delega para apply_recipes mantendo compatibilidade total)."""
+        return self.apply_recipes([recipe_name], filepaths, params=params, dry_run=dry_run)
+
+    def apply_recipes(self, recipe_names: List[str], filepaths: List[str], params: Dict[str, Any] = None, dry_run: bool = False) -> Dict[str, Any]:
+        """Aplica uma ou múltiplas receitas em passada única usando índice SQLite no dry-run."""
+        ordered_recipes = self.order_recipes_canonically(recipe_names)
+        if not ordered_recipes:
+            return {"sucesso": False, "erro": "Nenhuma receita selecionada.", "errors": ["Nenhuma receita selecionada."], "erros": ["Nenhuma receita selecionada."]}
+
+        recipe_label = "+".join(ordered_recipes)
         session_id = str(uuid.uuid4())
         now_str = datetime.now().isoformat()
         params = params or {}
@@ -407,6 +600,16 @@ class RecipeEngine:
                 if discover_known_crates:
                     known_crates = discover_known_crates(base_path)
 
+        cached_map = {}
+        if dry_run and get_cached_tracks_for_paths is not None:
+            try:
+                cached_map = get_cached_tracks_for_paths(filepaths)
+            except Exception:
+                cached_map = {}
+
+        records_to_cache = []
+        cache_hits = 0
+        cache_misses = 0
         planned_changes = []
         errors = []
         warnings = []
@@ -419,145 +622,96 @@ class RecipeEngine:
             if not path.is_file():
                 continue
 
-            try:
-                audio = ID3(str(path))
-            except ID3NoHeaderError:
-                audio = ID3()
-            except Exception as e_read:
-                warnings.append(f"Ignorado {path.name}: {e_read}")
-                continue
+            audio = None
+            old_state = None
 
-            old_state = {
-                "title": str(audio["TIT2"]) if "TIT2" in audio else path.stem,
-                "artist": str(audio["TPE1"]) if "TPE1" in audio else "",
-                "remixer": str(audio["TPE4"]) if "TPE4" in audio else "",
-                "album": str(audio["TALB"]) if "TALB" in audio else "",
-                "grouping": str(audio["TIT1"]) if "TIT1" in audio else "",
-                "genre": str(audio["TCON"]) if "TCON" in audio else "",
+            if dry_run and cached_map and index_norm_path is not None:
+                p_norm = index_norm_path(str(path))
+                c_row = cached_map.get(p_norm)
+                if c_row is not None and int(c_row.get("stale", 0)) == 0:
+                    try:
+                        st = path.stat()
+                        mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                        file_size = int(st.st_size)
+                    except Exception:
+                        mtime_ns, file_size = -1, -1
+                    if int(c_row.get("mtime_ns", -2)) == mtime_ns and int(c_row.get("file_size", -2)) == file_size:
+                        cache_hits += 1
+                        old_state = {
+                            "title": c_row.get("titulo_atual") or path.stem,
+                            "artist": c_row.get("artista_atual") or "",
+                            "remixer": c_row.get("remixer_atual") or "",
+                            "album": c_row.get("album_atual") or "",
+                            "grouping": c_row.get("grouping_atual") or "",
+                            "genre": c_row.get("genero_atual") or "",
+                        }
+
+            if old_state is None:
+                cache_misses += 1
+                try:
+                    audio = ID3(str(path))
+                except ID3NoHeaderError:
+                    audio = ID3()
+                except Exception as e_read:
+                    warnings.append(f"Ignorado {path.name}: {e_read}")
+                    continue
+
+                old_state = {
+                    "title": str(audio["TIT2"]) if "TIT2" in audio else path.stem,
+                    "artist": str(audio["TPE1"]) if "TPE1" in audio else "",
+                    "remixer": str(audio["TPE4"]) if "TPE4" in audio else "",
+                    "album": str(audio["TALB"]) if "TALB" in audio else "",
+                    "grouping": str(audio["TIT1"]) if "TIT1" in audio else "",
+                    "genre": str(audio["TCON"]) if "TCON" in audio else "",
+                }
+
+                if dry_run and upsert_tracks_batch is not None:
+                    try:
+                        st = path.stat()
+                        records_to_cache.append({
+                            "path_raw": str(path),
+                            "mp3_root": str(base_path) if base_path else "",
+                            "filename": path.name,
+                            "ext": path.suffix.lower(),
+                            "mtime_ns": int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))),
+                            "file_size": int(st.st_size),
+                            "artista_atual": old_state["artist"],
+                            "titulo_atual": str(audio["TIT2"]) if "TIT2" in audio else "",
+                            "remixer_atual": old_state["remixer"],
+                            "album_atual": old_state["album"],
+                            "grouping_atual": old_state["grouping"],
+                            "genero_atual": old_state["genre"],
+                            "stale": 0,
+                        })
+                    except Exception:
+                        pass
+
+            cur_state = {
+                "title": old_state["title"],
+                "artist": old_state["artist"],
+                "remixer": old_state["remixer"],
+                "album": old_state["album"],
+                "grouping": old_state["grouping"],
+                "genre": old_state["genre"],
+                "filename": unicodedata.normalize('NFC', path.name),
             }
 
-            new_title = old_state["title"]
-            new_artist = old_state["artist"]
-            new_remixer = old_state["remixer"]
-            new_genre = old_state["genre"]
-            new_filename = unicodedata.normalize('NFC', path.name)
-
-            # Roteamento dos Smart Fixes e Receitas
-            if recipe_name == "swap_artist_title":
-                new_title, new_artist = old_state["artist"], old_state["title"]
-
-            elif recipe_name in ("title_case", "fix_casing", "smart_casing"):
-                new_title = smart_fix_casing(old_state["title"])
-                if new_artist:
-                    new_artist = smart_fix_casing(old_state["artist"])
-
-            elif recipe_name == "uppercase":
-                new_title = old_state["title"].upper()
-                if new_artist:
-                    new_artist = old_state["artist"].upper()
-
-            elif recipe_name == "strip_brackets":
-                new_title = re.sub(r'\[.*?\]', '', old_state["title"]).strip()
-                new_title = re.sub(r'\s+', ' ', new_title)
-
-            elif recipe_name == "strip_parentheses":
-                new_title = re.sub(r'\(.*?\)', '', old_state["title"]).strip()
-                new_title = re.sub(r'\s+', ' ', new_title)
-
-            elif recipe_name == "replace_with_space":
-                new_title = smart_replace_with_space(old_state["title"])
-                if new_artist:
-                    new_artist = smart_replace_with_space(old_state["artist"])
-
-            elif recipe_name == "fix_encoded":
-                new_title = smart_fix_encoded(old_state["title"])
-                if new_artist:
-                    new_artist = smart_fix_encoded(old_state["artist"])
-
-            elif recipe_name == "extract_artist_from_title":
-                new_title, new_artist = smart_extract_artist(old_state["title"], old_state["artist"])
-
-            elif recipe_name == "extract_remixer":
-                clean_title, extracted_rem = smart_extract_remixer(old_state["title"])
-                if extracted_rem:
-                    new_remixer = extracted_rem
-                    new_title = clean_title
-
-            elif recipe_name in ("extract_mix", "extract_mix_from_title"):
-                new_title = smart_extract_mix(old_state["title"])
-
-            elif recipe_name == "add_mix_parentheses":
-                new_title = smart_add_mix_parentheses(old_state["title"])
-
-            elif recipe_name == "remove_garbage":
-                new_title = smart_remove_garbage(old_state["title"])
-                if new_artist:
-                    new_artist = smart_remove_garbage(old_state["artist"])
-
-            elif recipe_name == "remove_promo":
-                new_title = smart_remove_promo(old_state["title"])
-                if new_artist:
-                    new_artist = smart_remove_promo(old_state["artist"])
-
-            elif recipe_name == "remove_number_prefix":
-                new_title = smart_remove_number_prefix(old_state["title"])
-
-            elif recipe_name == "remove_urls":
-                new_title = smart_remove_urls(old_state["title"])
-                if new_artist:
-                    new_artist = smart_remove_urls(old_state["artist"])
-
-            elif recipe_name == "remove_common_text":
-                txt = params.get("text", "")
-                if txt:
-                    new_title = smart_remove_common_text(old_state["title"], txt)
-                    if new_artist:
-                        new_artist = smart_remove_common_text(old_state["artist"], txt)
-
-            elif recipe_name in ("genre_cleanup", "clean_genre"):
-                rel_folder = ""
-                if base_path is not None:
-                    try:
-                        rel_cand = os.path.relpath(str(path.parent), str(base_path))
-                        if rel_cand != "." and not rel_cand.startswith(".."):
-                            rel_folder = rel_cand
-                    except Exception:
-                        rel_folder = ""
-
-                if clean_track_name is not None and rel_folder:
-                    clean_res = clean_track_name(
-                        path.stem,
-                        rel_folder=rel_folder,
-                        existing_artist=old_state["artist"],
-                        existing_title=old_state["title"],
-                        existing_album=old_state["album"],
-                        known_crates=known_crates
-                    )
-                    crate_raiz = clean_res.get("crate_raiz", "")
-                    if crate_raiz:
-                        new_genre = crate_raiz
-                    elif TaxonomyCleaner:
-                        new_genre = TaxonomyCleaner.clean_genre(old_state["genre"])
-
-                    if naming_mode == "dj":
-                        target_stem = clean_res.get("fmt_dj", "")
-                    elif naming_mode == "full":
-                        target_stem = clean_res.get("fmt_completo", "")
-                    else:
-                        target_stem = clean_res.get("fmt_crate", "")
-
-                    if target_stem:
-                        new_filename = unicodedata.normalize('NFC', f"{target_stem}{path.suffix}")
-                elif TaxonomyCleaner:
-                    new_genre = TaxonomyCleaner.clean_genre(old_state["genre"])
-
-            elif recipe_name in ("artist_cleanup", "clean_artist"):
-                if TaxonomyCleaner:
-                    new_artist = TaxonomyCleaner.clean_artist(old_state["artist"])
-
-            else:
-                errors.append(f"Receita desconhecida: {recipe_name}")
+            step_err = None
+            for r_name in ordered_recipes:
+                step_err = self._apply_single_recipe_step(
+                    r_name, cur_state, path, base_path, known_crates, naming_mode, params
+                )
+                if step_err:
+                    errors.append(step_err)
+                    break
+            if step_err:
                 break
+
+            new_title = cur_state["title"]
+            new_artist = cur_state["artist"]
+            new_remixer = cur_state["remixer"]
+            new_genre = cur_state["genre"]
+            new_filename = cur_state["filename"]
 
             # Se não houve modificação de fato, pula ANTES de calcular hash SHA-256
             has_name_change = (new_filename != unicodedata.normalize('NFC', path.name))
@@ -589,13 +743,22 @@ class RecipeEngine:
                 "new_filename": new_filename,
             })
 
+        if dry_run and upsert_tracks_batch is not None and records_to_cache:
+            try:
+                upsert_tracks_batch(records_to_cache)
+            except Exception:
+                pass
+
         # MODO PRÉVIA (DRY RUN)
         if dry_run:
             return {
                 "sucesso": len(errors) == 0,
                 "dry_run": True,
                 "session_id": session_id,
-                "recipe_name": recipe_name,
+                "recipe_name": recipe_label,
+                "recipes": ordered_recipes,
+                "cache_hits": cache_hits,
+                "cache_misses": cache_misses,
                 "total_arquivos": len(filepaths),
                 "alteracoes_propostas": len(planned_changes),
                 "itens": [
@@ -619,7 +782,8 @@ class RecipeEngine:
             return {
                 "sucesso": len(errors) == 0,
                 "session_id": session_id,
-                "recipe_name": recipe_name,
+                "recipe_name": recipe_label,
+                "recipes": ordered_recipes,
                 "affected_count": 0,
                 "mensagem": "Nenhum arquivo necessita de alteração para esta receita." if len(errors) == 0 else f"Falha na receita: {', '.join(errors)}",
                 "errors": errors,
@@ -634,7 +798,7 @@ class RecipeEngine:
             cursor.execute("""
                 INSERT INTO recipe_sessions (session_id, recipe_name, timestamp, affected_count, is_undone, status)
                 VALUES (?, ?, ?, ?, 0, 'prepared');
-            """, (session_id, recipe_name, now_str, len(planned_changes)))
+            """, (session_id, recipe_label, now_str, len(planned_changes)))
 
             for c in planned_changes:
                 cursor.execute("""
@@ -698,6 +862,12 @@ class RecipeEngine:
                 post_hash = calc_file_sha256(str(final_path))
                 modified_files.append((c, post_hash))
 
+                if sync_rename_in_index is not None:
+                    try:
+                        sync_rename_in_index(str(path), str(final_path))
+                    except Exception:
+                        pass
+
             # Atualiza status dos snapshots para 'committed'
             with self._get_connection() as conn:
                 cursor = conn.cursor()
@@ -748,7 +918,7 @@ class RecipeEngine:
 
             return {
                 "sucesso": False,
-                "erro": f"Falha na execução de {recipe_name}: {e_exec}. Rollback automático executado para {len(modified_files)} arquivo(s).",
+                "erro": f"Falha na execução de {recipe_label}: {e_exec}. Rollback automático executado para {len(modified_files)} arquivo(s).",
                 "session_id": session_id,
                 "affected_count": 0,
                 "rollback_errors": rollback_errors
@@ -757,7 +927,8 @@ class RecipeEngine:
         return {
             "sucesso": True,
             "session_id": session_id,
-            "recipe_name": recipe_name,
+            "recipe_name": recipe_label,
+            "recipes": ordered_recipes,
             "affected_count": len(modified_files),
             "errors": errors
         }
@@ -836,6 +1007,12 @@ class RecipeEngine:
                         path.rename(orig_path)
                         sync_sound_seal_rename(str(path), str(orig_path))
 
+                    if sync_rename_in_index is not None:
+                        try:
+                            sync_rename_in_index(str(path), str(orig_path))
+                        except Exception:
+                            pass
+
                     restored_count += 1
                 except Exception as e:
                     errors.append(f"Erro ao restaurar {path.name}: {e}")
@@ -857,6 +1034,7 @@ class RecipeEngine:
 def main():
     parser = argparse.ArgumentParser(description="Recipe Engine with Undo - Smart Fixes & Transformers")
     parser.add_argument("--recipe", type=str, help="Nome da receita a aplicar")
+    parser.add_argument("--recipes", type=str, default="", help="Lista de receitas separadas por vírgula para passada única")
     parser.add_argument("--files", nargs="*", default=[], help="Arquivos para aplicar a receita")
     parser.add_argument("--files-file", type=str, default="", help="Arquivo contendo lista de arquivos em formato JSON")
     parser.add_argument("--param", type=str, default="", help="Parâmetro textual opcional (ex: texto a remover)")
@@ -887,7 +1065,13 @@ def main():
                 print(json.dumps({"sucesso": False, "erro": f"Falha ao ler --files-file: {e}"}, ensure_ascii=False))
                 return
 
-    if args.recipe and target_files:
+    recipe_list = []
+    if args.recipes:
+        recipe_list.extend([r.strip() for r in args.recipes.split(",") if r.strip()])
+    if args.recipe and args.recipe not in recipe_list:
+        recipe_list.append(args.recipe)
+
+    if recipe_list and target_files:
         params = {}
         if args.param:
             params["text"] = args.param
@@ -897,7 +1081,7 @@ def main():
             params["naming_mode"] = args.naming_mode
         if args.rename_files:
             params["rename_files"] = True
-        res = engine.apply_recipe(args.recipe, target_files, params, dry_run=args.dry_run)
+        res = engine.apply_recipes(recipe_list, target_files, params, dry_run=args.dry_run)
         print(json.dumps(res, ensure_ascii=False))
         return
 

@@ -47,6 +47,7 @@
     "resources": {
       "../serato_macos_app.py": "serato_macos_app.py",
       "../tag_doctor.py": "tag_doctor.py",
+      "../tag_index_db.py": "tag_index_db.py",
       "../sound_seal.py": "sound_seal.py",
       "../auto_cue.py": "auto_cue.py",
       "../audio_health.py": "audio_health.py",
