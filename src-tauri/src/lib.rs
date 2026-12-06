@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct AppSecurityState {
     pub is_operation_active: Arc<AtomicBool>,
     pub is_ui_busy: Arc<AtomicBool>,
+    pub serato_app_support_dir: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Debug)]
@@ -28,9 +29,18 @@ impl Drop for OperationGuard {
 
 impl AppSecurityState {
     pub fn new() -> Self {
+        let default_app_support = dirs_home().and_then(|home| {
+            let p = home.join("Library").join("Application Support").join("Serato");
+            if p.exists() && p.is_dir() {
+                Some(p.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        });
         Self {
             is_operation_active: Arc::new(AtomicBool::new(false)),
             is_ui_busy: Arc::new(AtomicBool::new(false)),
+            serato_app_support_dir: Arc::new(Mutex::new(default_app_support)),
         }
     }
 
@@ -1609,6 +1619,14 @@ mod commands {
 
             let mut cmd = Command::new(&python_bin);
             cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+            if let Some(app_sup) = window_clone
+                .try_state::<AppSecurityState>()
+                .and_then(|st| st.serato_app_support_dir.lock().ok().and_then(|g| g.clone()))
+            {
+                if !app_sup.trim().is_empty() {
+                    cmd.env("SERATO_APP_SUPPORT_DIR", app_sup);
+                }
+            }
             if let Some(ref py_path) = py_path_env {
                 cmd.env("PYTHONPATH", py_path);
             }
@@ -2409,6 +2427,14 @@ mod commands {
 
         let mut cmd = Command::new(&python_bin);
         cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+        if let Some(app_sup) = app
+            .try_state::<AppSecurityState>()
+            .and_then(|st| st.serato_app_support_dir.lock().ok().and_then(|g| g.clone()))
+        {
+            if !app_sup.trim().is_empty() {
+                cmd.env("SERATO_APP_SUPPORT_DIR", app_sup);
+            }
+        }
 
         // Define diretório de trabalho onde o script reside e configura PYTHONPATH com vendor completo
         if let Some(parent) = path.parent() {
@@ -3835,6 +3861,37 @@ mod commands {
     }
 
     #[tauri::command]
+    pub fn get_serato_app_support_path(state: tauri::State<'_, AppSecurityState>) -> String {
+        if let Ok(guard) = state.serato_app_support_dir.lock() {
+            if let Some(ref p) = *guard {
+                if !p.trim().is_empty() {
+                    return p.clone();
+                }
+            }
+        }
+        dirs_home()
+            .map(|h| h.join("Library").join("Application Support").join("Serato").to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+
+    #[tauri::command]
+    pub fn set_serato_app_support_path(state: tauri::State<'_, AppSecurityState>, path: String) -> String {
+        let trimmed = path.trim().to_string();
+        let resolved = if trimmed.is_empty() {
+            dirs_home()
+                .map(|h| h.join("Library").join("Application Support").join("Serato"))
+                .filter(|p| p.exists() && p.is_dir())
+                .map(|p| p.to_string_lossy().to_string())
+        } else {
+            Some(trimmed)
+        };
+        if let Ok(mut guard) = state.serato_app_support_dir.lock() {
+            *guard = resolved.clone();
+        }
+        resolved.unwrap_or_default()
+    }
+
+    #[tauri::command]
     pub fn set_operation_active(state: tauri::State<'_, AppSecurityState>, active: bool) {
         state.is_ui_busy.store(active, Ordering::SeqCst);
     }
@@ -4644,6 +4701,8 @@ pub fn run() {
             commands::watch_music_folder,
             commands::stop_watching_folder,
             commands::detect_dj_volumes,
+            commands::get_serato_app_support_path,
+            commands::set_serato_app_support_path,
             commands::set_operation_active,
             commands::is_operation_active,
             commands::audit_serato_v4,

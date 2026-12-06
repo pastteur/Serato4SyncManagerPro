@@ -63,6 +63,12 @@ export const App: React.FC = () => {
     }
     return '';
   });
+  const [seratoAppSupportPath, setSeratoAppSupportPath] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('serato_sync_app_support_path') || '';
+    }
+    return '';
+  });
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
@@ -164,6 +170,27 @@ export const App: React.FC = () => {
       localStorage.removeItem('serato_sync_serato_path');
     }
   }, [seratoPath]);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    (async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        if (seratoAppSupportPath && seratoAppSupportPath.trim()) {
+          localStorage.setItem('serato_sync_app_support_path', seratoAppSupportPath.trim());
+          await invoke<string>('set_serato_app_support_path', { path: seratoAppSupportPath.trim() });
+        } else {
+          localStorage.removeItem('serato_sync_app_support_path');
+          const resolved = await invoke<string>('get_serato_app_support_path');
+          if (resolved && resolved.trim()) {
+            setSeratoAppSupportPath(resolved.trim());
+          }
+        }
+      } catch {
+        // Ignora erro silenciosamente fora do ambiente Tauri
+      }
+    })();
+  }, [seratoAppSupportPath]);
 
   const addLog = useCallback((message: string) => {
     const now = new Date();
@@ -433,6 +460,47 @@ export const App: React.FC = () => {
         setSeratoPath(promptVal);
         addLog(`📂 Pasta Serato definida: ${promptVal}`);
       }
+    }
+  };
+
+  const handleSelectSeratoAppSupport = async () => {
+    if (isTauri) {
+      try {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const selected = await open({
+          directory: true,
+          multiple: false,
+          defaultPath: seratoAppSupportPath || '~/Library/Application Support/Serato',
+          title: 'Selecionar Pasta Serato App Support (v4 / Ambiente Paralelo)'
+        });
+        if (selected && typeof selected === 'string') {
+          setSeratoAppSupportPath(selected);
+          addLog(`🗄️ Serato App Support (v4) definido: ${selected}`);
+        }
+      } catch (err) {
+        addLog(`❌ Erro ao abrir diálogo do Finder: ${err}`);
+      }
+    } else {
+      const promptVal = prompt('Informe o caminho de Application Support/Serato:', seratoAppSupportPath || '~/Library/Application Support/Serato');
+      if (promptVal) {
+        setSeratoAppSupportPath(promptVal);
+        addLog(`🗄️ Serato App Support (v4) definido: ${promptVal}`);
+      }
+    }
+  };
+
+  const handleResetSeratoAppSupport = async () => {
+    if (!isTauri) {
+      setSeratoAppSupportPath('~/Library/Application Support/Serato');
+      return;
+    }
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const resolved = await invoke<string>('set_serato_app_support_path', { path: '' });
+      setSeratoAppSupportPath(resolved || '');
+      addLog(`🗄️ Serato App Support restaurado para o padrão do macOS: ${resolved}`);
+    } catch (err) {
+      addLog(`❌ Erro ao restaurar App Support padrão: ${err}`);
     }
   };
 
@@ -718,8 +786,11 @@ export const App: React.FC = () => {
           <PathSelector
             mp3Path={mp3Path}
             seratoPath={seratoPath}
+            seratoAppSupportPath={seratoAppSupportPath}
             onSelectMp3={handleSelectMp3}
             onSelectSerato={handleSelectSerato}
+            onSelectSeratoAppSupport={handleSelectSeratoAppSupport}
+            onResetSeratoAppSupport={handleResetSeratoAppSupport}
             onAutoDetect={() => handleAutoDetect(true)}
             onApplyVolume={(volMp3, volSerato) => {
               setMp3Path(volMp3);

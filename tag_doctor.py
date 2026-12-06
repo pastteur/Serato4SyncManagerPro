@@ -550,12 +550,20 @@ def enrich_missing_artists(items: list, stream_progress: bool = True):
 
 
 def get_master_database_path() -> Path:
-    """Localiza confiavelmente o arquivo master.sqlite do Serato."""
-    candidates = [
+    """Localiza confiavelmente o arquivo master.sqlite do Serato (priorizando ambiente paralelo configurado)."""
+    candidates = []
+    env_app_sup = os.environ.get("SERATO_APP_SUPPORT_DIR", "").strip()
+    if env_app_sup:
+        ep = Path(os.path.expanduser(env_app_sup))
+        candidates.extend([
+            ep / "Library" / "master.sqlite",
+            ep / "master.sqlite",
+        ])
+    candidates.extend([
         SERATO_INTERNAL_DB,
         Path.home() / "Library" / "Application Support" / "Serato" / "Library" / "master.sqlite",
         Path.home() / "Library" / "Application Support" / "Serato" / "master.sqlite"
-    ]
+    ])
     for c in candidates:
         try:
             if c.exists():

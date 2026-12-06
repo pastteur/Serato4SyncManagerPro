@@ -33,13 +33,23 @@ class SeratoV4Engine:
     """Engine de inspeção, auditoria e leitura da biblioteca SQLite do Serato DJ Pro 4."""
 
     def __init__(self, library_dir: Optional[str] = None):
+        env_app_sup = os.environ.get("SERATO_APP_SUPPORT_DIR", "").strip()
+        env_candidates: List[Path] = []
+        if env_app_sup:
+            ep = Path(os.path.expanduser(env_app_sup)).resolve()
+            env_candidates.extend([ep / "Library", ep])
+
         if library_dir:
             cand = Path(os.path.expanduser(library_dir)).resolve()
             # 1. Se o caminho passado tiver a subpasta Library ou for a própria pasta Library
             candidates = [
                 cand / "Library",
                 cand,
-                cand.parent / "Library"
+                cand.parent / "Library",
+                cand.parent / "Application Support" / "Serato" / "Library",
+                cand.parent / "Application Support" / "Serato",
+                cand.parent / "Serato" / "Library",
+                cand.parent / "Serato",
             ]
             # 2. Se for um caminho de volume externo (ex: /Volumes/Pastteyr/_Serato_)
             parts = cand.parts
@@ -54,10 +64,9 @@ class SeratoV4Engine:
                     selected_dir = c
                     break
 
-            # Prioridade 2: se foi passada uma pasta _Serato_ (que só tem .crates ou location.sqlite),
-            # o Serato DJ Pro 4 armazena master.sqlite/root.sqlite no Application Support do usuário
-            if not selected_dir and (cand.name == "_Serato_" or self._safe_exists(cand / "Subcrates")):
-                sys_candidates = []
+            # Prioridade 2: ambiente paralelo explícito (SERATO_APP_SUPPORT_DIR) ou Application Support do usuário
+            if not selected_dir:
+                sys_candidates = list(env_candidates)
                 if sys.platform == "darwin":
                     sys_candidates.extend([
                         DEFAULT_MACOS_SERATO_V4,
@@ -73,14 +82,14 @@ class SeratoV4Engine:
 
             # Prioridade 3: fallback para diretórios que contenham apenas location.sqlite (ex: testes isolados)
             if not selected_dir:
-                for c in candidates:
+                for c in candidates + env_candidates:
                     if self._safe_exists(c / "location.sqlite"):
                         selected_dir = c
                         break
 
             self.library_dir = selected_dir if selected_dir else (cand / "Library" if self._safe_exists(cand / "Library") else cand)
         else:
-            candidates = []
+            candidates = list(env_candidates)
             # Caminho canônico onde o Serato 4 armazena o banco SQLite no sistema operacional
             if sys.platform == "darwin":
                 candidates.extend([

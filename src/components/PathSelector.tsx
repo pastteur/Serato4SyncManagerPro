@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Folder, HardDrive, Laptop, Sparkles, AlertCircle, ChevronDown, ChevronUp, CheckCircle2 } from 'lucide-react';
+import { Folder, HardDrive, Laptop, Sparkles, AlertCircle, ChevronDown, ChevronUp, CheckCircle2, Database, RotateCcw } from 'lucide-react';
 
 export interface DjVolumeInfo {
   name: string;
@@ -11,8 +11,11 @@ export interface DjVolumeInfo {
 interface PathSelectorProps {
   mp3Path: string;
   seratoPath: string;
+  seratoAppSupportPath?: string;
   onSelectMp3: () => void;
   onSelectSerato: () => void;
+  onSelectSeratoAppSupport?: () => void;
+  onResetSeratoAppSupport?: () => void;
   onAutoDetect: () => void;
   onApplyVolume?: (mp3: string, serato: string) => void;
   disabled: boolean;
@@ -21,8 +24,11 @@ interface PathSelectorProps {
 export const PathSelector: React.FC<PathSelectorProps> = ({
   mp3Path,
   seratoPath,
+  seratoAppSupportPath = '',
   onSelectMp3,
   onSelectSerato,
+  onSelectSeratoAppSupport,
+  onResetSeratoAppSupport,
   onAutoDetect,
   onApplyVolume,
   disabled
@@ -31,6 +37,7 @@ export const PathSelector: React.FC<PathSelectorProps> = ({
   const [detectedVolumes, setDetectedVolumes] = useState<DjVolumeInfo[]>([]);
   const isMp3External = mp3Path.startsWith('/Volumes/');
   const isSeratoExternal = seratoPath.startsWith('/Volumes/');
+  const isAppSupportExternal = seratoAppSupportPath.startsWith('/Volumes/');
   const hasBothPaths = Boolean(mp3Path && seratoPath);
 
   const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
@@ -193,7 +200,7 @@ export const PathSelector: React.FC<PathSelectorProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         {/* Selector 1: MP3 Master */}
         <div className="bg-serato-dark/70 border border-serato-cardBorder rounded-lg p-2.5 flex flex-col justify-between">
           <div>
@@ -268,6 +275,57 @@ export const PathSelector: React.FC<PathSelectorProps> = ({
             <Folder className="w-3.5 h-3.5 text-serato-cyan" />
             <span>Selecionar Pasta Serato...</span>
           </button>
+        </div>
+
+        {/* Selector 3: Serato App Support (Ambiente Paralelo / v4 SQLite) */}
+        <div className="bg-serato-dark/70 border border-serato-cardBorder rounded-lg p-2.5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-xs font-bold text-serato-neonGreen flex items-center gap-1">
+                3. Serato App Support (v4)
+              </span>
+              {seratoAppSupportPath ? (
+                <span className={`text-[10px] font-mono flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                  isAppSupportExternal
+                    ? 'bg-purple-950/40 text-purple-300 border-purple-700/40'
+                    : 'bg-emerald-950/40 text-emerald-300 border-emerald-700/40'
+                }`}>
+                  {isAppSupportExternal ? <HardDrive className="w-2.5 h-2.5" /> : <Laptop className="w-2.5 h-2.5" />}
+                  {isAppSupportExternal ? 'HD Externo' : 'Sistema macOS'}
+                </span>
+              ) : null}
+            </div>
+
+            <div
+              className="font-mono text-xs text-slate-300 truncate bg-black/40 px-2.5 py-1.5 rounded border border-white/5 mb-2 select-all"
+              title={seratoAppSupportPath || "~/Library/Application Support/Serato"}
+            >
+              {seratoAppSupportPath || <span className="text-serato-muted italic">~/Library/Application Support/Serato</span>}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onSelectSeratoAppSupport}
+              disabled={disabled || !onSelectSeratoAppSupport}
+              className="flex-1 py-1.5 px-3 text-xs font-medium rounded-md bg-serato-hover hover:bg-slate-700/80 text-white border border-slate-700 transition flex items-center justify-center gap-2 hover:border-serato-neonGreen/50 disabled:opacity-50 cursor-pointer"
+            >
+              <Database className="w-3.5 h-3.5 text-serato-neonGreen" />
+              <span>Selecionar App Support...</span>
+            </button>
+            {onResetSeratoAppSupport && (
+              <button
+                type="button"
+                onClick={onResetSeratoAppSupport}
+                disabled={disabled}
+                title="Restaurar para ~/Library/Application Support/Serato"
+                className="py-1.5 px-2 text-xs rounded-md bg-serato-hover hover:bg-slate-700/80 text-slate-300 hover:text-white border border-slate-700 transition disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

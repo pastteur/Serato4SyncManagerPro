@@ -124,12 +124,16 @@ class UnusedFilesScanner:
                 except Exception:
                     pass
 
-        # 2. Serato v4 SQLite (location.sqlite) apenas da biblioteca selecionada
+        # 2. Serato v4 SQLite (location.sqlite / master.sqlite) da biblioteca selecionada e ambiente paralelo
         if SeratoV4Engine:
             v4_candidates = [
                 self.serato_dir / "Library",
                 self.serato_dir,
             ]
+            env_app_sup = os.environ.get("SERATO_APP_SUPPORT_DIR", "").strip()
+            if env_app_sup:
+                ep = Path(os.path.expanduser(env_app_sup))
+                v4_candidates.extend([ep / "Library", ep])
             for v4_cand in v4_candidates:
                 try:
                     engine = SeratoV4Engine(str(v4_cand))
