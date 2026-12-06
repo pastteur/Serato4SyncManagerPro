@@ -2818,7 +2818,7 @@ mod commands {
                 &[
                     "--health".into(), "--mp3".into(), mp3_path, "--serato".into(), serato_path,
                 ],
-                600,
+                1200,
             )
         })
         .await
@@ -2842,7 +2842,7 @@ mod commands {
                     }
                 }
             }
-            run_py_json_with_timeout(&app, "library_tools.py", &args, 600)
+            run_py_json_with_timeout(&app, "library_tools.py", &args, 1200)
         })
         .await
         .map_err(|e| format!("Falha na thread de relatório HTML: {}", e))?

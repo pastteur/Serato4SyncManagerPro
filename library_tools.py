@@ -23,6 +23,7 @@ sys.dont_write_bytecode = True
 import json
 import uuid
 import hashlib
+import sqlite3
 import argparse
 import threading
 import unicodedata
@@ -61,13 +62,21 @@ AUDIO_EXTENSIONS = ('.mp3', '.flac', '.wav', '.aif', '.aiff', '.m4a', '.mp4', '.
 LOW_BITRATE_KBPS = 192
 SMART_RULES_PATH = Path.home() / ".serato_sync_smart_crates.json"
 WATCH_STATE_PATH = Path.home() / ".serato_sync_watch_state.json"
+HEALTH_CACHE_PATH = Path.home() / ".serato_health_cache.sqlite"
 EXPORTS_DIR = Path.home() / "SeratoSync" / "exports"
+
+_SKIP_DIR_NAMES = frozenset({
+    "_Serato_", "_Serato_Backup", "System Volume Information", "$RECYCLE.BIN",
+})
 
 
 def _iter_audio(folder):
     root = Path(os.path.expanduser(str(folder)))
     for dirpath, dirnames, filenames in os.walk(str(root)):
-        dirnames[:] = [d for d in dirnames if not d.startswith('.')]
+        dirnames[:] = [
+            d for d in dirnames
+            if not d.startswith('.') and d not in _SKIP_DIR_NAMES
+        ]
         for f in filenames:
             if f.startswith('.') or Path(f).suffix.lower() not in AUDIO_EXTENSIONS:
                 continue
@@ -88,7 +97,7 @@ def _crate_display_name(crate_path):
 # ------------------------------------------------------------------------------
 # Referências quebradas em crates
 # ------------------------------------------------------------------------------
-def check_crate_references(serato_dir, max_missing_listed=50):
+def check_crate_references(serato_dir, max_missing_listed=50, known_rel_paths=None):
     root = library_root_for(serato_dir)
     crates = []
     total_missing = 0
@@ -96,6 +105,8 @@ def check_crate_references(serato_dir, max_missing_listed=50):
         _, faixas, _, _ = ler_faixas_crate_binaria(crate)
         faltando = []
         for rel in faixas:
+            if known_rel_paths is not None and unicodedata.normalize("NFC", rel) in known_rel_paths:
+                continue
             if not (root / rel).exists():
                 faltando.append(rel)
         total_missing += len(faltando)
@@ -332,10 +343,92 @@ for _t, _c in CAMELOT_MINOR.items():
 def _inspect_health_track(p):
     """Lê tamanho em disco e metadados de uma faixa para o relatório de saúde."""
     try:
-        sz = p.stat().st_size
+        st = p.stat()
+        sz = st.st_size
+        mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
     except OSError:
         sz = 0
-    return sz, read_track_meta(p)
+        mtime_ns = 0
+    return sz, mtime_ns, read_track_meta(p)
+
+
+def _get_health_cache_path() -> Path:
+    override = os.environ.get("SERATO_HEALTH_CACHE_DB", "").strip()
+    if override:
+        return Path(os.path.expanduser(override))
+    return HEALTH_CACHE_PATH
+
+
+def _open_health_cache():
+    """Abre o cache SQLite incremental de metadados de saúde."""
+    try:
+        db_path = _get_health_cache_path()
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path), timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS health_cache (
+                path_norm TEXT PRIMARY KEY,
+                mtime_ns INTEGER NOT NULL,
+                file_size INTEGER NOT NULL,
+                bpm INTEGER,
+                camelot TEXT NOT NULL DEFAULT '',
+                bitrate_kbps INTEGER NOT NULL DEFAULT 0,
+                duracao REAL NOT NULL DEFAULT 0.0,
+                tem_cues INTEGER NOT NULL DEFAULT 0,
+                genre TEXT NOT NULL DEFAULT '',
+                year INTEGER
+            );
+        """)
+        conn.commit()
+        return conn
+    except Exception:
+        return None
+
+
+def _load_health_cache_map(conn) -> dict:
+    if conn is None:
+        return {}
+    try:
+        cur = conn.execute(
+            "SELECT path_norm, mtime_ns, file_size, bpm, camelot, bitrate_kbps, duracao, tem_cues, genre, year FROM health_cache;"
+        )
+        return {
+            row[0]: (
+                row[1],
+                row[2],
+                {
+                    "bpm": row[3],
+                    "camelot": row[4] or "",
+                    "bitrate_kbps": int(row[5] or 0),
+                    "duracao": float(row[6] or 0.0),
+                    "tem_cues": bool(row[7]),
+                    "genre": row[8] or "",
+                    "year": row[9],
+                },
+            )
+            for row in cur.fetchall()
+        }
+    except Exception:
+        return {}
+
+
+def _upsert_health_cache_batch(conn, rows) -> None:
+    if conn is None or not rows:
+        return
+    try:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO health_cache
+            (path_norm, mtime_ns, file_size, bpm, camelot, bitrate_kbps, duracao, tem_cues, genre, year)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            rows,
+        )
+        conn.commit()
+    except Exception:
+        pass
 
 
 def _collect_journal_stats():
@@ -512,16 +605,62 @@ def library_health(mp3_folder, serato_dir=None):
         if not m["tem_cues"]:
             sem_cues += 1
 
-    if total > 32:
-        max_workers = min(8, max(2, os.cpu_count() or 4))
+    cache_conn = _open_health_cache()
+    cache_map = _load_health_cache_map(cache_conn)
+    to_inspect = []
+    cached_hits = []
+
+    for p in paths:
+        p_norm = unicodedata.normalize("NFC", str(p))
+        try:
+            st = p.stat()
+            sz = st.st_size
+            mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))
+        except OSError:
+            sz = 0
+            mtime_ns = 0
+        hit = cache_map.get(p_norm)
+        if hit is not None and hit[0] == mtime_ns and hit[1] == sz:
+            cached_hits.append((p.suffix, sz, hit[2]))
+        else:
+            to_inspect.append((p, p_norm))
+
+    for ext, sz, m in cached_hits:
+        _accumulate(ext, sz, m)
+
+    pending_cache_rows = []
+    is_external_vol = str(mp3_folder).startswith("/Volumes/")
+    if len(to_inspect) > 32:
+        max_workers = 4 if is_external_vol else min(8, max(2, os.cpu_count() or 4))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            results = pool.map(_inspect_health_track, paths, chunksize=16)
-            for p, (sz, m) in zip(paths, results):
+            results = pool.map(lambda item: _inspect_health_track(item[0]), to_inspect, chunksize=16)
+            for (p, p_norm), (sz, mtime_ns, m) in zip(to_inspect, results):
                 _accumulate(p.suffix, sz, m)
+                pending_cache_rows.append((
+                    p_norm, mtime_ns, sz, m["bpm"], m["camelot"],
+                    m["bitrate_kbps"], m["duracao"], 1 if m["tem_cues"] else 0,
+                    m["genre"], m["year"],
+                ))
+                if len(pending_cache_rows) >= 250:
+                    _upsert_health_cache_batch(cache_conn, pending_cache_rows)
+                    pending_cache_rows.clear()
     else:
-        for p in paths:
-            sz, m = _inspect_health_track(p)
+        for p, p_norm in to_inspect:
+            sz, mtime_ns, m = _inspect_health_track(p)
             _accumulate(p.suffix, sz, m)
+            pending_cache_rows.append((
+                p_norm, mtime_ns, sz, m["bpm"], m["camelot"],
+                m["bitrate_kbps"], m["duracao"], 1 if m["tem_cues"] else 0,
+                m["genre"], m["year"],
+            ))
+
+    if pending_cache_rows:
+        _upsert_health_cache_batch(cache_conn, pending_cache_rows)
+    if cache_conn is not None:
+        try:
+            cache_conn.close()
+        except Exception:
+            pass
 
     # Ordena Camelot de 1A..12B e deixa "Sem Tom" no fim
     def _camelot_sort_key(item):
@@ -574,7 +713,19 @@ def library_health(mp3_folder, serato_dir=None):
         "serato_playback": serato_playback,
     }
     if serato_dir:
-        refs = check_crate_references(serato_dir, max_missing_listed=0)
+        known_rel_paths = None
+        try:
+            root_resolved = library_root_for(serato_dir).resolve()
+            known_rel_paths = set()
+            for p in paths:
+                try:
+                    rel = p.resolve().relative_to(root_resolved).as_posix()
+                    known_rel_paths.add(unicodedata.normalize("NFC", rel))
+                except ValueError:
+                    pass
+        except Exception:
+            known_rel_paths = None
+        refs = check_crate_references(serato_dir, max_missing_listed=0, known_rel_paths=known_rel_paths)
         crates_list = refs.get("crates", [])
         top_crates = sorted(crates_list, key=lambda c: -c.get("total", 0))[:12]
         resultado["crates"] = refs["crates_verificadas"]
