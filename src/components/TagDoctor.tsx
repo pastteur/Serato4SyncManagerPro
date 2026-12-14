@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Tag, Sparkles, ShieldCheck, RefreshCw, Search, ArrowRight, Music, ChevronLeft, ChevronRight, Folder, FolderTree, Disc3, Zap, CheckCircle2, Layers, ArrowUpDown, ArrowUp, ArrowDown, CheckSquare, Square, Filter, AlertTriangle, FileSpreadsheet, Play, Undo2, Wand2, Scissors, Globe, Type, Hash, HelpCircle } from 'lucide-react';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -371,6 +371,25 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
     }
   };
 
+  const latestScanRef = useRef({
+    searchTerm,
+    selectedCrate,
+    selectedSubcrate,
+    includeSubcrates,
+    namingMode,
+    displayLimit,
+    loadScan,
+  });
+  latestScanRef.current = {
+    searchTerm,
+    selectedCrate,
+    selectedSubcrate,
+    includeSubcrates,
+    namingMode,
+    displayLimit,
+    loadScan,
+  };
+
   // Itens filtrados e ordenados em tempo real (sem abas)
   const filteredAndSortedItems = useMemo(() => {
     let result = [...items];
@@ -486,11 +505,13 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
             if (warnList.length > 0) {
               onAddLog(`⚠️ Avisos: ${warnList.join(' | ')}`);
             }
-            loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
+            const s = latestScanRef.current;
+            s.loadScan(1, s.searchTerm, s.selectedCrate, s.selectedSubcrate, s.includeSubcrates, s.namingMode, s.displayLimit);
             loadCrates();
           } else if (payload.sucesso_parcial) {
             onAddLog(`⚠️ Higienização em lote parcial: ${payload.atualizados} de ${payload.total} faixas atualizadas. Erros: ${errList.join(' | ') || payload.erro || 'Desconhecido'}`);
-            loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
+            const s = latestScanRef.current;
+            s.loadScan(1, s.searchTerm, s.selectedCrate, s.selectedSubcrate, s.includeSubcrates, s.namingMode, s.displayLimit);
             loadCrates();
           } else {
             const errMsg = payload.erro || (errList.length > 0 ? errList.join(' | ') : 'Desconhecido');
@@ -517,11 +538,13 @@ export const TagDoctor: React.FC<TagDoctorProps> = ({ mp3Path, onAddLog, onOpenF
           const errList = Array.isArray(payload.erros) ? payload.erros : [];
           if (payload.sucesso) {
             onAddLog(`🎉 Tags gravadas com sucesso em ${payload.atualizados} de ${payload.total || payload.total_solicitados || 0} faixa(s)!`);
-            loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
+            const s = latestScanRef.current;
+            s.loadScan(1, s.searchTerm, s.selectedCrate, s.selectedSubcrate, s.includeSubcrates, s.namingMode, s.displayLimit);
             loadCrates();
           } else if (payload.sucesso_parcial) {
             onAddLog(`⚠️ Gravação parcial: ${payload.atualizados} de ${payload.total || payload.total_solicitados || 0} faixa(s). Erros: ${errList.join(' | ') || payload.erro || 'Desconhecido'}`);
-            loadScan(1, searchTerm, selectedCrate, selectedSubcrate, includeSubcrates);
+            const s = latestScanRef.current;
+            s.loadScan(1, s.searchTerm, s.selectedCrate, s.selectedSubcrate, s.includeSubcrates, s.namingMode, s.displayLimit);
             loadCrates();
           } else {
             const errMsg = payload.erro || (errList.length > 0 ? errList.join(' | ') : 'Desconhecido');

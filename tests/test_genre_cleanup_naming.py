@@ -155,6 +155,94 @@ class TestGenreCleanupAndNaming(unittest.TestCase):
         self.assertEqual(str(ID3(str(new_track))["TCON"]), "tech-house")
         self.assertEqual(str(ID3(str(moved_track))["TCON"]), "House")
 
+    def test_scan_batch_apply_idempotency_no_phantom_growth(self):
+        """Verifica que scan -> batch_apply -> scan zera pendências sem inflar contagens."""
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        old_env_idx = os.environ.get("SERATO_TAG_INDEX_DB")
+        old_env_jrn = os.environ.get("SERATO_JOURNAL_DB")
+        os.environ["SERATO_TAG_INDEX_DB"] = str(Path(self.tmp.name) / "tag_index_test.sqlite")
+        os.environ["SERATO_JOURNAL_DB"] = str(Path(self.tmp.name) / "journal_test.sqlite")
+
+        try:
+            # 1. Faixa já 100% limpa em modo full
+            _make_minimal_mp3(
+                self.mp3_dir / "House" / "Daft Punk - One More Time - House.mp3",
+                artist="Daft Punk",
+                title="One More Time",
+                genre="House",
+            )
+            # 2. Faixa com álbum contendo " - " (antigo bug de drift na 2ª verificação)
+            _make_minimal_mp3(
+                self.mp3_dir / "House" / "Calvin Harris - Summer - House.mp3",
+                artist="Calvin Harris",
+                title="Summer",
+                album="Best Of - Vol 1",
+                genre="House",
+            )
+            # 3. Faixa com nome sujo
+            _make_minimal_mp3(
+                self.mp3_dir / "House" / "01 - Avicii - Levels (www.myfreemp3.vip).mp3",
+                artist="Avicii",
+                title="Levels",
+                genre="House",
+            )
+
+            scan1 = tag_doctor.scan_audio_tags(str(self.mp3_dir), limit=0, naming_mode="full")
+            self.assertTrue(scan1["sucesso"])
+            self.assertEqual(scan1["total_encontrados"], 3)
+            self.assertEqual(scan1["total_precisam_limpeza"], 2)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                tag_doctor.batch_apply_tags(str(self.mp3_dir), naming_mode="full", rename_files=True)
+            events = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip().startswith("{")]
+            fim = [e for e in events if e.get("tipo") == "fim"][-1]
+            self.assertTrue(fim["sucesso"])
+            # Deve processar apenas as 2 faixas sujas, não a biblioteca inteira
+            self.assertEqual(fim["total"], 2)
+            self.assertEqual(fim["atualizados"], 2)
+
+            # 2ª e 3ª verificações devem permanecer em 0 pendências
+            scan2 = tag_doctor.scan_audio_tags(str(self.mp3_dir), limit=0, naming_mode="full")
+            self.assertEqual(scan2["total_encontrados"], 3)
+            self.assertEqual(scan2["total_precisam_limpeza"], 0)
+
+            scan3 = tag_doctor.scan_audio_tags(str(self.mp3_dir), limit=0, naming_mode="full")
+            self.assertEqual(scan3["total_encontrados"], 3)
+            self.assertEqual(scan3["total_precisam_limpeza"], 0)
+        finally:
+            if old_env_idx is None:
+                os.environ.pop("SERATO_TAG_INDEX_DB", None)
+            else:
+                os.environ["SERATO_TAG_INDEX_DB"] = old_env_idx
+            if old_env_jrn is None:
+                os.environ.pop("SERATO_JOURNAL_DB", None)
+            else:
+                os.environ["SERATO_JOURNAL_DB"] = old_env_jrn
+
+    def test_scan_crate_mode_detects_dirty_id3_on_clean_filename(self):
+        """Em modo crate/dj, faixa com nome limpo mas tags ID3 sujas deve ser detectada já no 1º scan."""
+        old_env_idx = os.environ.get("SERATO_TAG_INDEX_DB")
+        os.environ["SERATO_TAG_INDEX_DB"] = str(Path(self.tmp.name) / "tag_index_crate_test.sqlite")
+        try:
+            _make_minimal_mp3(
+                self.mp3_dir / "House" / "Alok - Hear Me Now - House.mp3",
+                artist="",
+                title="01 - Hear Me Now (www.site.com)",
+                genre="House",
+            )
+            scan = tag_doctor.scan_audio_tags(str(self.mp3_dir), limit=0, naming_mode="crate")
+            self.assertTrue(scan["sucesso"])
+            self.assertEqual(scan["total_precisam_limpeza"], 1)
+        finally:
+            if old_env_idx is None:
+                os.environ.pop("SERATO_TAG_INDEX_DB", None)
+            else:
+                os.environ["SERATO_TAG_INDEX_DB"] = old_env_idx
+
 
 if __name__ == "__main__":
     unittest.main()
