@@ -1010,6 +1010,10 @@ def audit_crate_cues_detailed(
                             cues_in = extract_cues_from_raw_tag(raw_m2)
                             if cues_in:
                                 has_cues = True
+                        elif 'GEOB:Serato Markers_' in audio:
+                            raw_m1 = audio['GEOB:Serato Markers_'].data
+                            if raw_m1 and len(raw_m1) > 0:
+                                has_cues = True
                                 cue_list = cues_in
                         elif 'GEOB:Serato Markers_' in audio:
                             has_cues = True
@@ -1167,6 +1171,10 @@ def scan_crate_cues(
                             cues_in = extract_cues_from_raw_tag(raw_m2)
                             if cues_in:
                                 has_cues = True
+                        elif 'GEOB:Serato Markers_' in audio:
+                            raw_m1 = audio['GEOB:Serato Markers_'].data
+                            if raw_m1 and len(raw_m1) > 0:
+                                has_cues = True
                 except Exception:
                     pass
 
@@ -1285,6 +1293,9 @@ def batch_repair_crate_cues(
             }, ensure_ascii=False), flush=True)
 
     has_errors = len(errors) > 0
+    err_summary = (
+        f"{errors[0]} (+{len(errors) - 1} outro(s))" if len(errors) > 1 else errors[0]
+    ) if has_errors else None
     print(json.dumps({
         "tipo": "fim",
         "sucesso": not has_errors,
@@ -1293,6 +1304,7 @@ def batch_repair_crate_cues(
         "erros_diretorio": len(dir_errors),
         "total": total,
         "atualizados": repaired_count,
+        "erro": err_summary,
         "erros": errors[:10]
     }, ensure_ascii=False), flush=True)
 
@@ -1384,6 +1396,9 @@ def batch_apply_crate_cues(
             }, ensure_ascii=False), flush=True)
 
     has_errors = len(errors) > 0
+    err_summary = (
+        f"{errors[0]} (+{len(errors) - 1} outro(s))" if len(errors) > 1 else errors[0]
+    ) if has_errors else None
     print(json.dumps({
         "tipo": "fim",
         "sucesso": not has_errors,
@@ -1392,6 +1407,7 @@ def batch_apply_crate_cues(
         "erros_diretorio": len(dir_errors),
         "total": total,
         "atualizados": applied_count,
+        "erro": err_summary,
         "erros": errors[:10]
     }, ensure_ascii=False), flush=True)
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Target, Sparkles, CheckCircle2, Play, Music, ArrowRight, RefreshCw, Layers, FolderTree, Zap, Eye, Search, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { CrateInfo } from './TagDoctor';
 import { ConfirmModal } from './ConfirmModal';
@@ -135,6 +135,7 @@ export const AutoCueGenerator: React.FC<AutoCueGeneratorProps> = ({
   const loadCrateTracks = async (crate: string = selectedCrate, sub: string = selectedSubcrate, inc: boolean = includeSubcrates) => {
     if (!mp3Path) return;
     setIsLoading(true);
+    setAuditReport(null);
     onAddLog(`🎯 Auto-Cue: Mapeando faixas na crate "${crate || 'Todas'}"...`);
 
     try {
@@ -145,7 +146,7 @@ export const AutoCueGenerator: React.FC<AutoCueGeneratorProps> = ({
           crateRaiz: crate || null,
           subcrate: sub || null,
           includeSubcrates: inc,
-          limit: 200,
+          limit: 0,
           offset: 0
         });
         const data = JSON.parse(resJson);
@@ -210,12 +211,30 @@ export const AutoCueGenerator: React.FC<AutoCueGeneratorProps> = ({
     loadCrates();
   }, [mp3Path]);
 
+  const latestScopeRef = useRef({ selectedCrate, selectedSubcrate, includeSubcrates });
+  useEffect(() => {
+    latestScopeRef.current = { selectedCrate, selectedSubcrate, includeSubcrates };
+  }, [selectedCrate, selectedSubcrate, includeSubcrates]);
+
   // Listener para batch cues
   useEffect(() => {
     let unlistenProgress: (() => void) | undefined;
     let unlistenFinished: (() => void) | undefined;
     let unlistenRepairProgress: (() => void) | undefined;
     let unlistenRepairFinished: (() => void) | undefined;
+
+    const formatBatchError = (payload: any): string => {
+      if (payload?.erro && String(payload.erro).trim()) {
+        return String(payload.erro);
+      }
+      if (Array.isArray(payload?.erros) && payload.erros.length > 0) {
+        const preview = payload.erros.slice(0, 3).join(' | ');
+        return payload.erros.length > 3
+          ? `${preview} (+${payload.erros.length - 3} erro(s))`
+          : preview;
+      }
+      return 'Desconhecido';
+    };
 
     const setupListeners = async () => {
       if (isTauri) {
@@ -235,11 +254,15 @@ export const AutoCueGenerator: React.FC<AutoCueGeneratorProps> = ({
           const payload = event.payload;
           setIsBatchRunning(false);
           setBatchProgress(null);
+          const { selectedCrate: cr, selectedSubcrate: sub, includeSubcrates: inc } = latestScopeRef.current;
           if (payload.sucesso) {
             onAddLog(`🎉 Auto-Cues gerados com sucesso! ${payload.atualizados} faixas preparadas.`);
-            loadCrateTracks(selectedCrate, selectedSubcrate, includeSubcrates);
+            loadCrateTracks(cr, sub, inc);
+          } else if (payload.sucesso_parcial && (payload.atualizados || 0) > 0) {
+            onAddLog(`⚠️ Auto-Cue parcial: ${payload.atualizados} faixa(s) preparada(s), com falhas: ${formatBatchError(payload)}`);
+            loadCrateTracks(cr, sub, inc);
           } else {
-            onAddLog(`❌ Erro no lote de Auto-Cues: ${payload.erro || 'Desconhecido'}`);
+            onAddLog(`❌ Erro no lote de Auto-Cues: ${formatBatchError(payload)}`);
           }
         });
 
@@ -258,11 +281,15 @@ export const AutoCueGenerator: React.FC<AutoCueGeneratorProps> = ({
           const payload = event.payload;
           setIsRepairRunning(false);
           setRepairProgress(null);
+          const { selectedCrate: cr, selectedSubcrate: sub, includeSubcrates: inc } = latestScopeRef.current;
           if (payload.sucesso) {
             onAddLog(`🛠️ Reparação concluída com sucesso! ${payload.atualizados} faixas ativadas para o Serato DJ Pro.`);
-            loadCrateTracks(selectedCrate, selectedSubcrate, includeSubcrates);
+            loadCrateTracks(cr, sub, inc);
+          } else if (payload.sucesso_parcial && (payload.atualizados || 0) > 0) {
+            onAddLog(`⚠️ Reparação parcial: ${payload.atualizados} faixa(s) ativada(s), com falhas: ${formatBatchError(payload)}`);
+            loadCrateTracks(cr, sub, inc);
           } else {
-            onAddLog(`❌ Erro na reparação de Cues: ${payload.erro || 'Desconhecido'}`);
+            onAddLog(`❌ Erro na reparação de Cues: ${formatBatchError(payload)}`);
           }
         });
       }
