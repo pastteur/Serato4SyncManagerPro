@@ -9,6 +9,7 @@ import { CrateTreePreview } from './components/CrateTreePreview';
 import { ArchitectureGuide } from './components/ArchitectureGuide';
 import { TagDoctor } from './components/TagDoctor';
 import { SoundSeal } from './components/SoundSeal';
+import { ReferenceMap } from './components/ReferenceMap';
 import { TrackMatcher } from './components/TrackMatcher';
 import { BackupManager } from './components/BackupManager';
 import { AudioHealth } from './components/AudioHealth';
@@ -20,10 +21,10 @@ import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { OrphanScannerPanel } from './components/OrphanScannerPanel';
 import { AudioPlayerBar, PlayingTrackInfo } from './components/AudioPlayerBar';
 import { LogEntry, SyncSummary } from './types';
-import { Terminal, Copy, FolderTree, BookOpen, Sparkles, Shield, Music, History, Activity, Target, Loader2, X, Library, Sun, Moon, Zap, BarChart3, Layers, HardDrive } from 'lucide-react';
+import { Terminal, Copy, FolderTree, BookOpen, Sparkles, Shield, Music, History, Activity, Target, Loader2, X, Library, Sun, Moon, Zap, BarChart3, Layers, HardDrive, FolderGit2 } from 'lucide-react';
 
 
-type TabId = 'logs' | 'analytics' | 'duplicates' | 'library' | 'matcher' | 'soundSeal' | 'tagDoctor' | 'health' | 'autoCue' | 'backups' | 'lexiconSuite';
+type TabId = 'logs' | 'analytics' | 'duplicates' | 'library' | 'referenceMap' | 'matcher' | 'soundSeal' | 'tagDoctor' | 'health' | 'autoCue' | 'backups' | 'lexiconSuite';
 type SyncSubTabId = 'terminal' | 'crates' | 'm3uSmart' | 'orphans';
 
 const TAB_META: Record<TabId, { label: string; subtitle: string; icon: React.ComponentType<{ className?: string }>; iconClass: string }> = {
@@ -31,6 +32,7 @@ const TAB_META: Record<TabId, { label: string; subtitle: string; icon: React.Com
   analytics: { label: 'Gráficos & Resumo', subtitle: 'Gêneros, BPM, tons e mais tocadas', icon: BarChart3, iconClass: 'text-sky-400' },
   duplicates: { label: 'Músicas Repetidas', subtitle: 'Encontrar cópias duplicadas', icon: Copy, iconClass: 'text-rose-400' },
   library: { label: 'Todas as Músicas', subtitle: 'Saúde da biblioteca, novas faixas e desfazer', icon: Library, iconClass: 'text-serato-cyan' },
+  referenceMap: { label: 'Mapa de Ligações', subtitle: 'Auditar caminhos das crates e propor relinks', icon: FolderGit2, iconClass: 'text-cyan-400' },
   matcher: { label: 'Trocar Arquivo', subtitle: 'Melhorar qualidade sem perder cues', icon: Music, iconClass: 'text-purple-400' },
   soundSeal: { label: 'Encontrar Perdidas', subtitle: 'Reconectar arquivos movidos', icon: Shield, iconClass: 'text-emerald-400' },
   lexiconSuite: { label: 'Exportar & USB', subtitle: 'Rekordbox, Traktor e pendrive', icon: Zap, iconClass: 'text-amber-400' },
@@ -42,7 +44,7 @@ const TAB_META: Record<TabId, { label: string; subtitle: string; icon: React.Com
 
 const TAB_GROUPS: { label: string; tabs: TabId[] }[] = [
   { label: 'Principal', tabs: ['analytics', 'logs', 'duplicates'] },
-  { label: 'Sua Biblioteca', tabs: ['library', 'soundSeal', 'matcher', 'lexiconSuite'] },
+  { label: 'Sua Biblioteca', tabs: ['library', 'referenceMap', 'soundSeal', 'matcher', 'lexiconSuite'] },
   { label: 'Limpeza & Áudio', tabs: ['tagDoctor', 'health', 'autoCue'] },
   { label: 'Segurança', tabs: ['backups'] },
 ];
@@ -1083,6 +1085,16 @@ export const App: React.FC = () => {
                 onAddLog={addLog}
                 onOpenFileInFinder={handleOpenFileInFinder}
                 onMoveToTrash={handleMoveToTrash}
+                onPlayTrack={(track) => setActivePlayingTrack(track)}
+              />
+            </div>
+
+            <div className={activeTab === 'referenceMap' ? 'flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col' : 'hidden'}>
+              <ReferenceMap
+                mp3Path={mp3Path}
+                seratoPath={seratoPath}
+                onAddLog={addLog}
+                onOpenFileInFinder={handleOpenFileInFinder}
                 onPlayTrack={(track) => setActivePlayingTrack(track)}
               />
             </div>

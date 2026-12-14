@@ -3168,6 +3168,126 @@ mod commands {
     }
 
     #[tauri::command]
+    pub async fn scan_reference_map(
+        app: AppHandle,
+        mp3_path: String,
+        serato_path: String,
+    ) -> Result<String, String> {
+        run_py_json_async(
+            app,
+            "reference_mapper.py",
+            vec![
+                "--scan".into(),
+                "--mp3".into(),
+                mp3_path,
+                "--serato".into(),
+                serato_path,
+            ],
+        )
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn propose_reference_relinks(
+        app: AppHandle,
+        mp3_path: String,
+        serato_path: String,
+        targets_json: Option<String>,
+    ) -> Result<String, String> {
+        let mut args = vec![
+            "--propose-relinks".into(),
+            "--mp3".into(),
+            mp3_path,
+            "--serato".into(),
+            serato_path,
+        ];
+        if let Some(tj) = targets_json {
+            if !tj.trim().is_empty() {
+                args.push("--targets".into());
+                args.push(tj);
+            }
+        }
+        run_py_json_async(app, "reference_mapper.py", args).await
+    }
+
+    #[tauri::command]
+    pub async fn preview_reference_prefix_remap(
+        app: AppHandle,
+        mp3_path: String,
+        serato_path: String,
+        old_prefix: String,
+        new_prefix: String,
+    ) -> Result<String, String> {
+        run_py_json_async(
+            app,
+            "reference_mapper.py",
+            vec![
+                "--preview-prefix".into(),
+                "--mp3".into(),
+                mp3_path,
+                "--serato".into(),
+                serato_path,
+                "--old-prefix".into(),
+                old_prefix,
+                "--new-prefix".into(),
+                new_prefix,
+            ],
+        )
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn apply_reference_relinks(
+        app: AppHandle,
+        mp3_path: String,
+        serato_path: String,
+        items_json: String,
+    ) -> Result<String, String> {
+        let _guard = bloqueio_serato_e_concorrencia(Some(&app), "religar referências no Serato")?;
+        run_py_json_async(
+            app,
+            "reference_mapper.py",
+            vec![
+                "--apply-relinks".into(),
+                "--mp3".into(),
+                mp3_path,
+                "--serato".into(),
+                serato_path,
+                "--items".into(),
+                items_json,
+            ],
+        )
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn remove_reference_links(
+        app: AppHandle,
+        mp3_path: String,
+        serato_path: String,
+        items_json: String,
+        scope: Option<String>,
+    ) -> Result<String, String> {
+        let _guard = bloqueio_serato_e_concorrencia(Some(&app), "remover ligações das crates do Serato")?;
+        run_py_json_async(
+            app,
+            "reference_mapper.py",
+            vec![
+                "--remove-links".into(),
+                "--mp3".into(),
+                mp3_path,
+                "--serato".into(),
+                serato_path,
+                "--items".into(),
+                items_json,
+                "--scope".into(),
+                scope.unwrap_or_else(|| "crates_only".into()),
+            ],
+        )
+        .await
+    }
+
+    #[tauri::command]
     pub async fn match_tracks(
         app: AppHandle,
         window: Window,
@@ -4659,6 +4779,11 @@ pub fn run() {
             commands::relink_track,
             commands::batch_relink_tracks,
             commands::remove_lost_tracks,
+            commands::scan_reference_map,
+            commands::propose_reference_relinks,
+            commands::preview_reference_prefix_remap,
+            commands::apply_reference_relinks,
+            commands::remove_reference_links,
             commands::match_tracks,
             commands::replace_upgrades_track_matcher,
             commands::integrate_tracks_to_crate,
