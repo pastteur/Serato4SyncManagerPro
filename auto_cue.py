@@ -520,6 +520,23 @@ def detect_audio_transients(filepath_str: str, duration_sec: float) -> dict:
                         "motivo": "ataque_imediato",
                     }
 
+            # Fallback para faixas musicais reais (ex.: Pop Rock / Acústico / Guitarra)
+            # com >= 10s decodificados e energia musical sustentada (>= 5s acima de -22 dB)
+            # que não possuem salto percussivo brusco de 2.5x em 50ms na intro.
+            if num_frames >= 1000:
+                loud_frames = [i for i, d in enumerate(db_list) if d >= -22.0]
+                if len(loud_frames) >= 500:
+                    entry_idx = loud_frames[0]
+                    entry_ms = max(100, int(entry_idx * 10))
+                    return {
+                        "first_beat_ms": entry_ms,
+                        "silence_end_ms": silence_end_ms,
+                        "has_transient": True,
+                        "confiavel": True,
+                        "confianca": 0.65,
+                        "motivo": "entrada_musical_sustentada",
+                    }
+
             return {
                 "first_beat_ms": None,
                 "silence_end_ms": silence_end_ms,
