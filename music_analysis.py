@@ -653,12 +653,28 @@ def write_analysis_tags(filepath, bpm=None, key_text=None, overwrite=False):
     except Exception:
         tags = ID3()
 
+    def _has_valid_tbpm(tags_obj) -> bool:
+        frame = tags_obj.get("TBPM")
+        if not frame:
+            return False
+        try:
+            raw = str(frame).replace(",", ".").strip()
+            return float(raw) > 0
+        except Exception:
+            return False
+
+    def _has_valid_tkey(tags_obj) -> bool:
+        frame = tags_obj.get("TKEY")
+        if not frame:
+            return False
+        return bool(str(frame).strip())
+
     alterou = False
-    if bpm and (overwrite or not tags.get("TBPM")):
+    if bpm and (overwrite or not _has_valid_tbpm(tags)):
         tags.delall("TBPM")
         tags.add(TBPM(encoding=3, text=str(int(round(float(bpm))))))
         alterou = True
-    if key_text and (overwrite or not tags.get("TKEY")):
+    if key_text and (overwrite or not _has_valid_tkey(tags)):
         tags.delall("TKEY")
         tags.add(TKEY(encoding=3, text=key_text))
         alterou = True
@@ -677,10 +693,10 @@ def write_analysis_tags(filepath, bpm=None, key_text=None, overwrite=False):
             tmp_tags = ID3(str(tmp))
         except Exception:
             tmp_tags = ID3()
-        if bpm and (overwrite or not tmp_tags.get("TBPM")):
+        if bpm and (overwrite or not _has_valid_tbpm(tmp_tags)):
             tmp_tags.delall("TBPM")
             tmp_tags.add(TBPM(encoding=3, text=str(int(round(float(bpm))))))
-        if key_text and (overwrite or not tmp_tags.get("TKEY")):
+        if key_text and (overwrite or not _has_valid_tkey(tmp_tags)):
             tmp_tags.delall("TKEY")
             tmp_tags.add(TKEY(encoding=3, text=key_text))
         tmp_tags.save(str(tmp), v2_version=3)
@@ -744,7 +760,15 @@ def analyze_batch(folder, limit=50, write=False, only_missing=True, emit=True):
         for p in files:
             try:
                 t = ID3(str(p))
-                if t.get("TBPM") and t.get("TKEY"):
+                tbpm_raw = str(t.get("TBPM") or "").replace(",", ".").strip()
+                tkey_raw = str(t.get("TKEY") or "").strip()
+                tbpm_ok = False
+                if tbpm_raw:
+                    try:
+                        tbpm_ok = float(tbpm_raw) > 0
+                    except Exception:
+                        tbpm_ok = False
+                if tbpm_ok and tkey_raw:
                     continue
             except Exception:
                 pass

@@ -73,6 +73,7 @@
       "../audio_hash.py": "audio_hash.py",
       "../serato_binary.py": "serato_binary.py",
       "../reference_mapper.py": "reference_mapper.py",
+      "../format_studio.py": "format_studio.py",
       "../bin": "bin",
       "../tools": "tools",
       "../vendor": "vendor"

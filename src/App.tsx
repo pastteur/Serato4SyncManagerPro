@@ -15,16 +15,17 @@ import { BackupManager } from './components/BackupManager';
 import { AudioHealth } from './components/AudioHealth';
 import { AutoCueGenerator } from './components/AutoCueGenerator';
 import { LibraryTools } from './components/LibraryTools';
+import { FormatStudio } from './components/FormatStudio';
 import { LexiconSuite } from './components/LexiconSuite';
 import { PioneerExportModal } from './components/PioneerExportModal';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { OrphanScannerPanel } from './components/OrphanScannerPanel';
 import { AudioPlayerBar, PlayingTrackInfo } from './components/AudioPlayerBar';
 import { LogEntry, SyncSummary } from './types';
-import { Terminal, Copy, FolderTree, BookOpen, Sparkles, Shield, Music, History, Activity, Target, Loader2, X, Library, Sun, Moon, Zap, BarChart3, Layers, HardDrive, FolderGit2 } from 'lucide-react';
+import { Terminal, Copy, FolderTree, BookOpen, Sparkles, Shield, Music, History, Activity, Target, Loader2, X, Library, Sun, Moon, Zap, BarChart3, Layers, HardDrive, FolderGit2, FileAudio } from 'lucide-react';
 
 
-type TabId = 'logs' | 'analytics' | 'duplicates' | 'library' | 'referenceMap' | 'matcher' | 'soundSeal' | 'tagDoctor' | 'health' | 'autoCue' | 'backups' | 'lexiconSuite';
+type TabId = 'logs' | 'analytics' | 'duplicates' | 'library' | 'referenceMap' | 'matcher' | 'soundSeal' | 'tagDoctor' | 'health' | 'autoCue' | 'formatStudio' | 'backups' | 'lexiconSuite';
 type SyncSubTabId = 'terminal' | 'crates' | 'm3uSmart' | 'orphans';
 
 const TAB_META: Record<TabId, { label: string; subtitle: string; icon: React.ComponentType<{ className?: string }>; iconClass: string }> = {
@@ -39,13 +40,14 @@ const TAB_META: Record<TabId, { label: string; subtitle: string; icon: React.Com
   tagDoctor: { label: 'Corrigir Nomes', subtitle: 'Limpar títulos, artistas e tags', icon: Sparkles, iconClass: 'text-pink-400' },
   health: { label: 'Qualidade do Som', subtitle: 'Detectar arquivos ruins ou cortados', icon: Activity, iconClass: 'text-teal-400' },
   autoCue: { label: 'Pontos Auto-Cue', subtitle: 'Criar hot cues automáticos', icon: Target, iconClass: 'text-orange-400' },
+  formatStudio: { label: 'Extensões & Conversor', subtitle: 'Resumo de formatos, caminhos e conversão MP3', icon: FileAudio, iconClass: 'text-amber-400' },
   backups: { label: 'Backups Seguros', subtitle: 'Restaurar crates e arquivos', icon: History, iconClass: 'text-indigo-400' },
 };
 
 const TAB_GROUPS: { label: string; tabs: TabId[] }[] = [
   { label: 'Principal', tabs: ['analytics', 'logs', 'duplicates'] },
   { label: 'Sua Biblioteca', tabs: ['library', 'referenceMap', 'soundSeal', 'matcher', 'lexiconSuite'] },
-  { label: 'Limpeza & Áudio', tabs: ['tagDoctor', 'health', 'autoCue'] },
+  { label: 'Limpeza & Áudio', tabs: ['tagDoctor', 'health', 'autoCue', 'formatStudio'] },
   { label: 'Segurança', tabs: ['backups'] },
 ];
 
@@ -1134,6 +1136,16 @@ export const App: React.FC = () => {
                 onAddLog={addLog}
                 mp3Path={mp3Path}
                 seratoPath={seratoPath}
+                onPlayTrack={(track) => setActivePlayingTrack(track)}
+              />
+            </div>
+
+            <div className={activeTab === 'formatStudio' ? 'flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col' : 'hidden'}>
+              <FormatStudio
+                mp3Path={mp3Path}
+                seratoPath={seratoPath}
+                isTauri={isTauri}
+                onAddLog={addLog}
                 onPlayTrack={(track) => setActivePlayingTrack(track)}
               />
             </div>
