@@ -2869,6 +2869,23 @@ mod commands {
         .map_err(|e| format!("Falha na thread de leitura de extensões: {}", e))?
     }
 
+    static FORMAT_STUDIO_CHILD_PID: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+
+    #[tauri::command]
+    pub async fn cancel_format_studio_task() -> Result<bool, String> {
+        let pid_opt = FORMAT_STUDIO_CHILD_PID.lock().map(|g| *g).unwrap_or(None);
+        if let Some(pid) = pid_opt {
+            let pid_s = pid.to_string();
+            let _ = Command::new("pkill").args(["-TERM", "-P", &pid_s]).output();
+            let _ = Command::new("kill").args(["-TERM", &pid_s]).output();
+            if let Ok(mut g) = FORMAT_STUDIO_CHILD_PID.lock() {
+                *g = None;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     #[tauri::command]
     pub async fn convert_tracks_to_mp3(
         app: AppHandle,
@@ -2880,69 +2897,37 @@ mod commands {
         overwrite: bool,
         reencode_mp3: Option<bool>,
     ) -> Result<String, String> {
-        let _guard = bloqueio_serato_e_concorrencia(Some(&app), "converter faixas para MP3")?;
-        let json_payload = serde_json::to_string(&paths)
-            .map_err(|e| format!("Falha ao serializar lista de faixas: {}", e))?;
-        let tmp_path = std::env::temp_dir().join(format!("format_convert_{}.json", generate_operacao_id()));
-        std::fs::write(&tmp_path, json_payload)
-            .map_err(|e| format!("Falha ao gravar lista temporária: {}", e))?;
-        let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = bloqueio_serato_e_concorrencia(Some(&app), "converter faixas para MP3")?;
+            let json_payload = serde_json::to_string(&paths)
+                .map_err(|e| format!("Falha ao serializar lista de faixas: {}", e))?;
+            let tmp_path = std::env::temp_dir().join(format!("format_convert_{}.json", generate_operacao_id()));
+            std::fs::write(&tmp_path, json_payload)
+                .map_err(|e| format!("Falha ao gravar lista temporária: {}", e))?;
+            let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
 
-        let mut cmd = find_python_cmd(Some(&app), "format_studio.py")?;
-        cmd.arg("--convert-json").arg(&tmp_path);
-        cmd.arg("--bitrate").arg(&bitrate);
-        cmd.arg("--sample-rate").arg(sample_rate.to_string());
-        if !serato_path.trim().is_empty() {
-            cmd.arg("--serato").arg(&serato_path);
-        }
-        if overwrite {
-            cmd.arg("--overwrite");
-        }
-        if reencode_mp3.unwrap_or(false) {
-            cmd.arg("--reencode-mp3");
-        }
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|e| format!("Falha ao iniciar conversor MP3: {}", e))?;
-        let stderr_pipe = child.stderr.take();
-        let err_drain_thread = std::thread::spawn(move || {
-            let mut captured_err = String::new();
-            if let Some(pipe) = stderr_pipe {
-                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                    if !captured_err.is_empty() {
-                        captured_err.push('\n');
-                    }
-                    captured_err.push_str(&line);
-                }
+            let mut args: Vec<String> = vec![
+                "--convert-json".into(),
+                tmp_path.to_string_lossy().to_string(),
+                "--bitrate".into(),
+                bitrate,
+                "--sample-rate".into(),
+                sample_rate.to_string(),
+            ];
+            if !serato_path.trim().is_empty() {
+                args.push("--serato".into());
+                args.push(serato_path);
             }
-            captured_err
-        });
-
-        let mut final_json = String::new();
-        if let Some(stdout) = child.stdout.take() {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let trimmed = line.trim().to_string();
-                if trimmed.starts_with('{') {
-                    let _ = window.emit("format-convert-progress", trimmed.clone());
-                    final_json = trimmed;
-                }
+            if overwrite {
+                args.push("--overwrite".into());
             }
-        }
-
-        let stderr_output = err_drain_thread.join().unwrap_or_default();
-        let status = child.wait().map_err(|e| format!("Falha ao aguardar conversor: {}", e))?;
-        if !status.success() {
-            let msg = if !stderr_output.trim().is_empty() {
-                format!("Falha na conversão MP3: {}", stderr_output)
-            } else {
-                format!("Conversor encerrou com código {:?}", status.code())
-            };
-            return Err(msg);
-        }
-        if final_json.is_empty() {
-            return Err("Nenhum resultado retornado pelo conversor MP3".into());
-        }
-        Ok(final_json)
+            if reencode_mp3.unwrap_or(false) {
+                args.push("--reencode-mp3".into());
+            }
+            run_format_studio_streaming(&app, &window, &args, "format-convert-progress")
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de conversão MP3: {}", e))?
     }
 
     #[tauri::command]
@@ -2982,6 +2967,9 @@ mod commands {
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("Falha ao iniciar format_studio.py: {}", e))?;
+        if let Ok(mut g) = FORMAT_STUDIO_CHILD_PID.lock() {
+            *g = Some(child.id());
+        }
         let stderr_pipe = child.stderr.take();
         let err_drain = std::thread::spawn(move || {
             let mut captured = String::new();
@@ -3007,11 +2995,14 @@ mod commands {
         }
         let stderr_out = err_drain.join().unwrap_or_default();
         let status = child.wait().map_err(|e| format!("Falha ao aguardar processo: {}", e))?;
+        if let Ok(mut g) = FORMAT_STUDIO_CHILD_PID.lock() {
+            *g = None;
+        }
         if !status.success() {
             return Err(if !stderr_out.trim().is_empty() {
                 stderr_out
             } else {
-                format!("Processo encerrou com código {:?}", status.code())
+                "Operação cancelada ou encerrada antes do término".into()
             });
         }
         if final_json.is_empty() {
@@ -3026,12 +3017,16 @@ mod commands {
         window: Window,
         paths: Vec<String>,
     ) -> Result<String, String> {
-        let payload = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
-        let tmp_path = std::env::temp_dir().join(format!("format_fake320_{}.json", generate_operacao_id()));
-        std::fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
-        let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
-        let args = vec!["--audit-fake320-json".into(), tmp_path.to_string_lossy().to_string()];
-        run_format_studio_streaming(&app, &window, &args, "format-convert-progress")
+        tauri::async_runtime::spawn_blocking(move || {
+            let payload = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+            let tmp_path = std::env::temp_dir().join(format!("format_fake320_{}.json", generate_operacao_id()));
+            std::fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
+            let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+            let args = vec!["--audit-fake320-json".into(), tmp_path.to_string_lossy().to_string()];
+            run_format_studio_streaming(&app, &window, &args, "format-convert-progress")
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de auditoria Fake 320: {}", e))?
     }
 
     #[tauri::command]
@@ -3062,17 +3057,21 @@ mod commands {
         paths: Vec<String>,
         target_lufs: f64,
     ) -> Result<String, String> {
-        let payload = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
-        let tmp_path = std::env::temp_dir().join(format!("format_gain_scan_{}.json", generate_operacao_id()));
-        std::fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
-        let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
-        let args = vec![
-            "--analyze-gain-json".into(),
-            tmp_path.to_string_lossy().to_string(),
-            "--target-lufs".into(),
-            target_lufs.to_string(),
-        ];
-        run_format_studio_streaming(&app, &window, &args, "format-convert-progress")
+        tauri::async_runtime::spawn_blocking(move || {
+            let payload = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+            let tmp_path = std::env::temp_dir().join(format!("format_gain_scan_{}.json", generate_operacao_id()));
+            std::fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
+            let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+            let args = vec![
+                "--analyze-gain-json".into(),
+                tmp_path.to_string_lossy().to_string(),
+                "--target-lufs".into(),
+                target_lufs.to_string(),
+            ];
+            run_format_studio_streaming(&app, &window, &args, "format-convert-progress")
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de análise de ganho: {}", e))?
     }
 
     #[tauri::command]
@@ -3083,19 +3082,23 @@ mod commands {
         gain_mode: String,
         bitrate: String,
     ) -> Result<String, String> {
-        let _guard = bloqueio_serato_e_concorrencia(Some(&app), "aplicar normalização de ganho")?;
-        let tmp_path = std::env::temp_dir().join(format!("format_gain_apply_{}.json", generate_operacao_id()));
-        std::fs::write(&tmp_path, items_json).map_err(|e| e.to_string())?;
-        let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
-        let args = vec![
-            "--apply-gain-json".into(),
-            tmp_path.to_string_lossy().to_string(),
-            "--gain-mode".into(),
-            gain_mode,
-            "--bitrate".into(),
-            bitrate,
-        ];
-        run_format_studio_streaming(&app, &window, &args, "format-convert-progress")
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = bloqueio_serato_e_concorrencia(Some(&app), "aplicar normalização de ganho")?;
+            let tmp_path = std::env::temp_dir().join(format!("format_gain_apply_{}.json", generate_operacao_id()));
+            std::fs::write(&tmp_path, items_json).map_err(|e| e.to_string())?;
+            let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+            let args = vec![
+                "--apply-gain-json".into(),
+                tmp_path.to_string_lossy().to_string(),
+                "--gain-mode".into(),
+                gain_mode,
+                "--bitrate".into(),
+                bitrate,
+            ];
+            run_format_studio_streaming(&app, &window, &args, "format-convert-progress")
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de aplicação de ganho: {}", e))?
     }
 
     #[tauri::command]
@@ -5092,6 +5095,7 @@ pub fn run() {
             commands::analyze_gain_batch,
             commands::apply_gain_batch,
             commands::clean_incompatible_filenames,
+            commands::cancel_format_studio_task,
             commands::export_html_report,
             commands::export_crate_m3u,
             commands::import_m3u_crate,

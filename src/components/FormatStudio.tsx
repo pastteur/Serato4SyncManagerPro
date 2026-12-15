@@ -162,6 +162,28 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
       }
       setScanData(parsed);
       setSelectedPaths(new Set());
+      const nextVbr = new Set<string>();
+      const nextGain: Record<string, { lufs: number; true_peak: number; gain_db: number }> = {};
+      const nextFake: Record<string, { fake_320: boolean; motivo: string }> = {};
+      (parsed.faixas || []).forEach((f: any) => {
+        if (f.is_vbr) nextVbr.add(f.caminho_absoluto);
+        if (typeof f.lufs === 'number') {
+          nextGain[f.caminho_absoluto] = {
+            lufs: f.lufs,
+            true_peak: Number(f.true_peak || 0),
+            gain_db: Number((targetLufs - f.lufs).toFixed(2)),
+          };
+        }
+        if (typeof f.fake_320 === 'boolean') {
+          nextFake[f.caminho_absoluto] = {
+            fake_320: f.fake_320,
+            motivo: f.fake_320_motivo || '',
+          };
+        }
+      });
+      setVbrSet(nextVbr);
+      setGainMap(nextGain);
+      setFake320Map(nextFake);
       onAddLog(
         `📦 Extensões escaneadas: ${parsed.resumo_geral.total_arquivos} faixas (${parsed.resumo_geral.total_mp3} MP3, ${parsed.resumo_geral.total_nao_mp3} outros formatos).`
       );
@@ -372,17 +394,20 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
     return mp3Only ? base.filter((p) => p.toLowerCase().endsWith('.mp3')) : base;
   };
 
-  const runFake320Audit = async () => {
-    if (!isTauri || !scanData) return;
-    const targets = getTargetPathsForTool(false).filter((p) => {
-      const item = scanData.faixas.find((f) => f.caminho_absoluto === p);
-      if (!item) return false;
-      return item.bitrate_kbps >= 240 || ['.wav', '.flac', '.aif', '.aiff'].includes(item.extensao);
-    });
-    if (targets.length === 0) {
-      onAddLog('⚠️ Nenhuma faixa >= 240 kbps ou lossless no escopo para auditar Fake 320.');
-      return;
+  const cancelTask = async () => {
+    if (!isTauri) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const ok = await invoke<boolean>('cancel_format_studio_task');
+      if (ok) {
+        onAddLog('🛑 Operação interrompida pelo usuário.');
+      }
+    } catch (e) {
+      onAddLog(`⚠️ Falha ao cancelar operação: ${e}`);
     }
+  };
+
+  const executeFake320Audit = async (targets: string[]) => {
     setBusyTool('fake320');
     setProgress({ processados: 0, total: targets.length });
     onAddLog(`🔬 Auditando Fake 320 / Upscale em ${targets.length} faixa(s)...`);
@@ -406,6 +431,33 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
       setBusyTool(null);
       setProgress(null);
     }
+  };
+
+  const runFake320Audit = () => {
+    if (!isTauri || !scanData) return;
+    const targets = getTargetPathsForTool(false).filter((p) => {
+      const item = scanData.faixas.find((f) => f.caminho_absoluto === p);
+      if (!item) return false;
+      return item.bitrate_kbps >= 240 || ['.wav', '.flac', '.aif', '.aiff'].includes(item.extensao);
+    });
+    if (targets.length === 0) {
+      onAddLog('⚠️ Nenhuma faixa >= 240 kbps ou lossless no escopo para auditar Fake 320.');
+      return;
+    }
+    if (selectedPaths.size === 0 && targets.length > 100) {
+      setConfirmState({
+        open: true,
+        title: `Auditar Fake 320 em ${targets.length.toLocaleString()} faixas?`,
+        message: 'Nenhuma faixa foi marcada individualmente, então a auditoria espectral será executada em todas as faixas filtradas (em paralelo, com cache SQLite).',
+        detail: 'Faixas já auditadas anteriormente são lidas do cache instantaneamente. Você pode parar a qualquer momento.',
+        onConfirm: () => {
+          setConfirmState((s) => ({ ...s, open: false }));
+          executeFake320Audit(targets);
+        },
+      });
+      return;
+    }
+    executeFake320Audit(targets);
   };
 
   const runAnalyzeVbr = async () => {
@@ -478,16 +530,10 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
     });
   };
 
-  const runAnalyzeGain = async () => {
-    if (!isTauri || !scanData) return;
-    const targets = getTargetPathsForTool(false);
-    if (targets.length === 0) {
-      onAddLog('⚠️ Nenhuma faixa no escopo para analisar ganho.');
-      return;
-    }
+  const executeAnalyzeGain = async (targets: string[]) => {
     setBusyTool('gain_scan');
     setProgress({ processados: 0, total: targets.length });
-    onAddLog(`🔊 Analisando loudness (EBU R128 / alvo ${targetLufs} LUFS) em ${targets.length} faixa(s)...`);
+    onAddLog(`🔊 Analisando loudness (EBU R128 paralelo / alvo ${targetLufs} LUFS) em ${targets.length} faixa(s)...`);
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const raw = await invoke<string>('analyze_gain_batch', { paths: targets, targetLufs });
@@ -514,6 +560,29 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
       setBusyTool(null);
       setProgress(null);
     }
+  };
+
+  const runAnalyzeGain = () => {
+    if (!isTauri || !scanData) return;
+    const targets = getTargetPathsForTool(false);
+    if (targets.length === 0) {
+      onAddLog('⚠️ Nenhuma faixa no escopo para analisar ganho.');
+      return;
+    }
+    if (selectedPaths.size === 0 && targets.length > 100) {
+      setConfirmState({
+        open: true,
+        title: `Analisar ganho (LUFS) de ${targets.length.toLocaleString()} faixas?`,
+        message: 'Nenhuma faixa foi marcada individualmente. A medição EBU R128 rodará em paralelo com cache SQLite incremental.',
+        detail: 'Dica: faixas já medidas no cache serão puladas instantaneamente e você pode interromper a qualquer momento.',
+        onConfirm: () => {
+          setConfirmState((s) => ({ ...s, open: false }));
+          executeAnalyzeGain(targets);
+        },
+      });
+      return;
+    }
+    executeAnalyzeGain(targets);
   };
 
   const requestApplyGain = () => {
@@ -838,9 +907,18 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
                       style={{ width: `${Math.round((progress.processados / Math.max(1, progress.total)) * 100)}%` }}
                     />
                   </div>
-                  <p className="text-[11px] font-mono text-slate-300 truncate">
-                    {progress.processados}/{progress.total} — {progress.arquivo || ''}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-mono text-slate-300 truncate">
+                      {progress.processados}/{progress.total} — {progress.arquivo || ''}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={cancelTask}
+                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 shrink-0 cursor-pointer"
+                    >
+                      Parar
+                    </button>
+                  </div>
                 </div>
               )}
 

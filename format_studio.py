@@ -23,10 +23,11 @@ import json
 import time
 import uuid
 import shutil
+import sqlite3
 import argparse
 import subprocess
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -66,6 +67,96 @@ _SKIP_DIR_NAMES = frozenset({
     "_Serato_", "_Serato_Backup", "System Volume Information", "$RECYCLE.BIN",
 })
 QUARANTINE_DIR = Path.home() / ".serato_quarentena_audio" / "format_studio"
+FORMAT_CACHE_PATH = Path.home() / ".serato_format_cache.sqlite"
+
+
+def _open_format_cache() -> Optional[sqlite3.Connection]:
+    try:
+        db_path = Path(os.environ.get("SERATO_FORMAT_CACHE_DB", "").strip() or FORMAT_CACHE_PATH)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path), timeout=15.0)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS format_cache (
+                path_norm TEXT PRIMARY KEY,
+                mtime_ns INTEGER NOT NULL,
+                file_size INTEGER NOT NULL,
+                bitrate_kbps INTEGER NOT NULL DEFAULT 0,
+                sample_rate INTEGER NOT NULL DEFAULT 0,
+                duracao_seg REAL NOT NULL DEFAULT 0.0,
+                bpm INTEGER,
+                camelot TEXT NOT NULL DEFAULT '',
+                is_vbr INTEGER,
+                vbr_mode TEXT NOT NULL DEFAULT '',
+                lufs REAL,
+                true_peak REAL,
+                fake_320 INTEGER,
+                fake_320_motivo TEXT NOT NULL DEFAULT ''
+            );
+        """)
+        conn.commit()
+        return conn
+    except Exception:
+        return None
+
+
+def _load_format_cache_map(conn: Optional[sqlite3.Connection]) -> Dict[str, tuple]:
+    if conn is None:
+        return {}
+    try:
+        cur = conn.execute("""
+            SELECT path_norm, mtime_ns, file_size, bitrate_kbps, sample_rate, duracao_seg,
+                   bpm, camelot, is_vbr, vbr_mode, lufs, true_peak, fake_320, fake_320_motivo
+            FROM format_cache;
+        """)
+        return {row[0]: row for row in cur.fetchall()}
+    except Exception:
+        return {}
+
+
+def _upsert_format_cache_batch(conn: Optional[sqlite3.Connection], rows: List[tuple]) -> None:
+    if conn is None or not rows:
+        return
+    try:
+        conn.executemany("""
+            INSERT INTO format_cache (
+                path_norm, mtime_ns, file_size, bitrate_kbps, sample_rate, duracao_seg,
+                bpm, camelot, is_vbr, vbr_mode, lufs, true_peak, fake_320, fake_320_motivo
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(path_norm) DO UPDATE SET
+                mtime_ns=excluded.mtime_ns,
+                file_size=excluded.file_size,
+                bitrate_kbps=excluded.bitrate_kbps,
+                sample_rate=excluded.sample_rate,
+                duracao_seg=excluded.duracao_seg,
+                bpm=excluded.bpm,
+                camelot=excluded.camelot,
+                is_vbr=COALESCE(excluded.is_vbr, format_cache.is_vbr),
+                vbr_mode=CASE WHEN excluded.vbr_mode != '' THEN excluded.vbr_mode ELSE format_cache.vbr_mode END,
+                lufs=COALESCE(excluded.lufs, format_cache.lufs),
+                true_peak=COALESCE(excluded.true_peak, format_cache.true_peak),
+                fake_320=COALESCE(excluded.fake_320, format_cache.fake_320),
+                fake_320_motivo=CASE WHEN excluded.fake_320_motivo != '' THEN excluded.fake_320_motivo ELSE format_cache.fake_320_motivo END;
+        """, rows)
+        conn.commit()
+    except Exception:
+        pass
+
+
+def _file_sig(p: Path) -> tuple:
+    try:
+        st = p.stat()
+        sz = int(st.st_size)
+        mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000)))
+        return mtime_ns, sz
+    except OSError:
+        return 0, 0
+
+
+def _optimal_workers(sample_path: str) -> int:
+    is_ext = str(sample_path).startswith("/Volumes/")
+    return 4 if is_ext else min(8, max(2, os.cpu_count() or 4))
 
 
 def get_ffmpeg_bin() -> str:
@@ -243,8 +334,77 @@ def _inspect_single_file(p: Path, root_resolved: Path, crate_usage: Dict[str, Li
     }
 
 
+def _build_track_item_from_fields(
+    p: Path,
+    root_resolved: Path,
+    crate_usage: Dict[str, List[str]],
+    sz: int,
+    bitrate_kbps: int,
+    sample_rate: int,
+    duracao: float,
+    bpm: Optional[int],
+    camelot: str,
+    is_vbr: Optional[int] = None,
+    lufs: Optional[float] = None,
+    true_peak: Optional[float] = None,
+    fake_320: Optional[int] = None,
+    fake_320_motivo: str = "",
+) -> Dict[str, Any]:
+    abs_str = unicodedata.normalize("NFC", str(p))
+    try:
+        rel_str = unicodedata.normalize("NFC", p.resolve().relative_to(root_resolved).as_posix())
+    except Exception:
+        rel_str = unicodedata.normalize("NFC", p.name)
+
+    raw_suffix = p.suffix
+    ext = raw_suffix.lower()
+    anomalias: List[str] = []
+    if ext != ".mp3":
+        anomalias.append("nao_mp3")
+    if raw_suffix != ext:
+        anomalias.append("extensao_maiuscula")
+    if "  " in p.name:
+        anomalias.append("espacos_duplos")
+    if len(abs_str) > 220:
+        anomalias.append("caminho_longo")
+    if sample_rate and sample_rate not in (44100, 48000):
+        anomalias.append("sample_rate_atipico")
+    if bpm is None:
+        anomalias.append("sem_bpm")
+    if _has_incompatible_chars(p.name):
+        anomalias.append("nome_incompativel")
+
+    crates = crate_usage.get(rel_str, [])
+    item: Dict[str, Any] = {
+        "caminho_absoluto": abs_str,
+        "caminho_relativo": rel_str,
+        "nome": p.name,
+        "pasta": str(p.parent),
+        "extensao": ext,
+        "extensao_original": raw_suffix,
+        "tamanho_bytes": sz,
+        "tamanho_mb": round(sz / (1024 * 1024), 2),
+        "bitrate_kbps": bitrate_kbps,
+        "sample_rate": sample_rate,
+        "duracao_seg": round(duracao, 1),
+        "bpm": bpm,
+        "camelot": camelot,
+        "em_crates": crates,
+        "anomalias": anomalias,
+    }
+    if is_vbr is not None:
+        item["is_vbr"] = bool(is_vbr)
+    if lufs is not None:
+        item["lufs"] = float(lufs)
+        item["true_peak"] = float(true_peak or 0.0)
+    if fake_320 is not None:
+        item["fake_320"] = bool(fake_320)
+        item["fake_320_motivo"] = fake_320_motivo
+    return item
+
+
 def scan_library_extensions(mp3_folder: str, serato_dir: Optional[str] = None) -> Dict[str, Any]:
-    """Varre a biblioteca e retorna resumo por extensão, anomalias e lista com caminho absoluto."""
+    """Varre a biblioteca usando cache SQLite incremental e retorna resumo + caminhos absolutos."""
     root = Path(os.path.expanduser(str(mp3_folder)))
     if not root.is_dir():
         return {"sucesso": False, "erro": f"Pasta não encontrada: {mp3_folder}"}
@@ -254,18 +414,67 @@ def scan_library_extensions(mp3_folder: str, serato_dir: Optional[str] = None) -
     crate_usage = _build_crate_usage_map(serato_dir, lib_root)
 
     paths = sorted(_iter_audio_files(mp3_folder))
+    cache_conn = _open_format_cache()
+    cache_map = _load_format_cache_map(cache_conn)
+
     faixas: List[Dict[str, Any]] = []
-    if len(paths) > 32:
-        is_ext = str(mp3_folder).startswith("/Volumes/")
-        workers = 4 if is_ext else min(8, max(2, os.cpu_count() or 4))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            faixas = list(pool.map(
-                lambda p: _inspect_single_file(p, root_resolved, crate_usage),
-                paths,
-                chunksize=16,
+    to_inspect: List[tuple] = []
+
+    for p in paths:
+        p_norm = unicodedata.normalize("NFC", str(p))
+        mtime_ns, sz = _file_sig(p)
+        hit = cache_map.get(p_norm)
+        if hit is not None and hit[1] == mtime_ns and hit[2] == sz:
+            faixas.append(_build_track_item_from_fields(
+                p, root_resolved, crate_usage, sz,
+                bitrate_kbps=int(hit[3] or 0),
+                sample_rate=int(hit[4] or 0),
+                duracao=float(hit[5] or 0.0),
+                bpm=hit[6],
+                camelot=hit[7] or "",
+                is_vbr=hit[8],
+                lufs=hit[10],
+                true_peak=hit[11],
+                fake_320=hit[12],
+                fake_320_motivo=hit[13] or "",
             ))
-    else:
-        faixas = [_inspect_single_file(p, root_resolved, crate_usage) for p in paths]
+        else:
+            to_inspect.append((p, p_norm, mtime_ns, sz))
+
+    if to_inspect:
+        pending_rows: List[tuple] = []
+        if len(to_inspect) > 32:
+            workers = _optimal_workers(mp3_folder)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                inspected = list(pool.map(
+                    lambda it: _inspect_single_file(it[0], root_resolved, crate_usage),
+                    to_inspect,
+                    chunksize=16,
+                ))
+        else:
+            inspected = [_inspect_single_file(it[0], root_resolved, crate_usage) for it in to_inspect]
+
+        for (_, p_norm, mtime_ns, sz), item in zip(to_inspect, inspected):
+            faixas.append(item)
+            pending_rows.append((
+                p_norm, mtime_ns, sz,
+                item["bitrate_kbps"], item["sample_rate"], item["duracao_seg"],
+                item["bpm"], item["camelot"],
+                None, "", None, None, None, "",
+            ))
+            if len(pending_rows) >= 250:
+                _upsert_format_cache_batch(cache_conn, pending_rows)
+                pending_rows.clear()
+        if pending_rows:
+            _upsert_format_cache_batch(cache_conn, pending_rows)
+
+    if cache_conn is not None:
+        try:
+            cache_conn.close()
+        except Exception:
+            pass
+
+    faixas.sort(key=lambda x: x["caminho_absoluto"])
 
     ext_stats: Dict[str, Dict[str, Any]] = {}
     total_bytes = 0
@@ -600,7 +809,7 @@ def normalize_extension_case(paths: List[str], serato_dir: Optional[str] = None)
 
 
 def audit_fake_320_batch(paths: List[str], emit: bool = True) -> Dict[str, Any]:
-    """Audita em lote se arquivos 320 kbps / lossless são transcodes (Fake 320 / Upscale)."""
+    """Audita em lote (paralelo + cache SQLite) se arquivos são transcodes Fake 320 / Upscale."""
     if detect_fake_320k_cutoff is None or mutagen is None:
         return {"sucesso": False, "erro": "Módulo audio_health/mutagen indisponível"}
     if not get_ffmpeg_bin():
@@ -609,34 +818,94 @@ def audit_fake_320_batch(paths: List[str], emit: bool = True) -> Dict[str, Any]:
     total = len(paths)
     fake_count = 0
     resultados: List[Dict[str, Any]] = []
-    for idx, raw_p in enumerate(paths, 1):
+    cache_conn = _open_format_cache()
+    cache_map = _load_format_cache_map(cache_conn)
+    to_eval: List[tuple] = []
+
+    for raw_p in paths:
         p = Path(os.path.expanduser(str(raw_p)))
-        item: Dict[str, Any] = {"caminho_absoluto": str(p), "nome": p.name, "fake_320": False, "motivo": ""}
+        p_norm = unicodedata.normalize("NFC", str(p))
+        mtime_ns, sz = _file_sig(p)
+        hit = cache_map.get(p_norm)
+        if hit is not None and hit[1] == mtime_ns and hit[2] == sz and hit[12] is not None:
+            is_fake = bool(hit[12])
+            if is_fake:
+                fake_count += 1
+            item = {
+                "caminho_absoluto": p_norm,
+                "nome": p.name,
+                "fake_320": is_fake,
+                "motivo": hit[13] or "",
+                "cached": True,
+            }
+            resultados.append(item)
+            if emit:
+                print(json.dumps({
+                    "tipo": "progresso",
+                    "processados": len(resultados),
+                    "total": total,
+                    "arquivo": p.name,
+                    "resultado": item,
+                }, ensure_ascii=False), flush=True)
+        else:
+            to_eval.append((p, p_norm, mtime_ns, sz))
+
+    def _eval_one(entry):
+        p, p_norm, mtime_ns, sz = entry
+        item: Dict[str, Any] = {"caminho_absoluto": p_norm, "nome": p.name, "fake_320": False, "motivo": ""}
+        dur = 0.0
+        bitrate_kbps = 0
         if p.is_file():
             try:
                 audio = mutagen.File(str(p))
                 info = getattr(audio, "info", None) if audio is not None else None
                 dur = float(getattr(info, "length", 0.0) or 0.0)
                 bitrate = int(getattr(info, "bitrate", 0) or 0)
-                # Para lossless (WAV/FLAC/AIFF), usa bitrate efetivo >= 320000 para permitir checagem
+                bitrate_kbps = int(round(bitrate / 1000.0))
                 if p.suffix.lower() in (".wav", ".flac", ".aif", ".aiff") and bitrate < 240000:
                     bitrate = 1411000
                 is_fake, reason = detect_fake_320k_cutoff(p, dur, bitrate)
                 item["fake_320"] = bool(is_fake)
                 item["motivo"] = reason
-                if is_fake:
-                    fake_count += 1
             except Exception as exc:
                 item["erro"] = str(exc)
-        resultados.append(item)
-        if emit:
-            print(json.dumps({
-                "tipo": "progresso",
-                "processados": idx,
-                "total": total,
-                "arquivo": p.name,
-                "resultado": item,
-            }, ensure_ascii=False), flush=True)
+        return entry, item, dur, bitrate_kbps
+
+    if to_eval:
+        workers = _optimal_workers(str(to_eval[0][0]))
+        pending_rows: List[tuple] = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_eval_one, it) for it in to_eval]
+            for fut in as_completed(futs):
+                (_, p_norm, mtime_ns, sz), item, dur, br_kbps = fut.result()
+                if item.get("fake_320"):
+                    fake_count += 1
+                resultados.append(item)
+                if "erro" not in item:
+                    pending_rows.append((
+                        p_norm, mtime_ns, sz, br_kbps, 0, round(dur, 1),
+                        None, "", None, "", None, None,
+                        1 if item["fake_320"] else 0, item.get("motivo", ""),
+                    ))
+                    if len(pending_rows) >= 50:
+                        _upsert_format_cache_batch(cache_conn, pending_rows)
+                        pending_rows.clear()
+                if emit:
+                    print(json.dumps({
+                        "tipo": "progresso",
+                        "processados": len(resultados),
+                        "total": total,
+                        "arquivo": item["nome"],
+                        "resultado": item,
+                    }, ensure_ascii=False), flush=True)
+        if pending_rows:
+            _upsert_format_cache_batch(cache_conn, pending_rows)
+
+    if cache_conn is not None:
+        try:
+            cache_conn.close()
+        except Exception:
+            pass
 
     final = {
         "tipo": "fim",
@@ -651,37 +920,80 @@ def audit_fake_320_batch(paths: List[str], emit: bool = True) -> Dict[str, Any]:
 
 
 def analyze_vbr_batch(paths: List[str]) -> Dict[str, Any]:
-    """Analisa arquivos MP3 para identificar codificação VBR/ABR (risco de drift no Serato)."""
+    """Analisa MP3 VBR/ABR em paralelo com cache SQLite incremental."""
     if MP3 is None or BitrateMode is None:
         return {"sucesso": False, "erro": "Mutagen MP3 indisponível"}
 
     vbr_paths: List[str] = []
     detalhes: List[Dict[str, Any]] = []
-    verificados = 0
+    cache_conn = _open_format_cache()
+    cache_map = _load_format_cache_map(cache_conn)
+    to_eval: List[tuple] = []
+
     for raw_p in paths:
         p = Path(os.path.expanduser(str(raw_p)))
         if not p.is_file() or p.suffix.lower() != ".mp3":
             continue
-        verificados += 1
-        try:
-            m = MP3(str(p))
-            mode = getattr(m.info, "bitrate_mode", BitrateMode.UNKNOWN)
-            is_vbr = mode in (BitrateMode.VBR, BitrateMode.ABR)
-            mode_label = "VBR" if mode == BitrateMode.VBR else ("ABR" if mode == BitrateMode.ABR else "CBR")
+        p_norm = unicodedata.normalize("NFC", str(p))
+        mtime_ns, sz = _file_sig(p)
+        hit = cache_map.get(p_norm)
+        if hit is not None and hit[1] == mtime_ns and hit[2] == sz and hit[8] is not None:
+            is_vbr = bool(hit[8])
             if is_vbr:
-                vbr_paths.append(str(p))
+                vbr_paths.append(p_norm)
             detalhes.append({
-                "caminho_absoluto": str(p),
+                "caminho_absoluto": p_norm,
                 "is_vbr": is_vbr,
-                "modo": mode_label,
-                "bitrate_kbps": int(round((getattr(m.info, "bitrate", 0) or 0) / 1000.0)),
+                "modo": hit[9] or ("VBR" if is_vbr else "CBR"),
+                "bitrate_kbps": int(hit[3] or 0),
             })
+        else:
+            to_eval.append((p, p_norm, mtime_ns, sz))
+
+    def _eval_vbr(entry):
+        p, p_norm, mtime_ns, sz = entry
+        m = MP3(str(p))
+        mode = getattr(m.info, "bitrate_mode", BitrateMode.UNKNOWN)
+        is_vbr = mode in (BitrateMode.VBR, BitrateMode.ABR)
+        mode_label = "VBR" if mode == BitrateMode.VBR else ("ABR" if mode == BitrateMode.ABR else "CBR")
+        br_kbps = int(round((getattr(m.info, "bitrate", 0) or 0) / 1000.0))
+        sr = int(getattr(m.info, "sample_rate", 0) or 0)
+        dur = float(getattr(m.info, "length", 0.0) or 0.0)
+        return entry, is_vbr, mode_label, br_kbps, sr, dur
+
+    if to_eval:
+        workers = _optimal_workers(str(to_eval[0][0]))
+        pending_rows: List[tuple] = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for res in pool.map(lambda it: _eval_vbr(it) if True else None, to_eval, chunksize=16):
+                (_, p_norm, mtime_ns, sz), is_vbr, mode_label, br_kbps, sr, dur = res
+                if is_vbr:
+                    vbr_paths.append(p_norm)
+                detalhes.append({
+                    "caminho_absoluto": p_norm,
+                    "is_vbr": is_vbr,
+                    "modo": mode_label,
+                    "bitrate_kbps": br_kbps,
+                })
+                pending_rows.append((
+                    p_norm, mtime_ns, sz, br_kbps, sr, round(dur, 1),
+                    None, "", 1 if is_vbr else 0, mode_label, None, None, None, "",
+                ))
+                if len(pending_rows) >= 200:
+                    _upsert_format_cache_batch(cache_conn, pending_rows)
+                    pending_rows.clear()
+        if pending_rows:
+            _upsert_format_cache_batch(cache_conn, pending_rows)
+
+    if cache_conn is not None:
+        try:
+            cache_conn.close()
         except Exception:
-            continue
+            pass
 
     return {
         "sucesso": True,
-        "total_verificados": verificados,
+        "total_verificados": len(detalhes),
         "total_vbr": len(vbr_paths),
         "vbr_paths": vbr_paths,
         "detalhes": detalhes,
@@ -689,7 +1001,7 @@ def analyze_vbr_batch(paths: List[str]) -> Dict[str, Any]:
 
 
 def analyze_gain_batch(paths: List[str], target_lufs: float = -9.0, emit: bool = True) -> Dict[str, Any]:
-    """Analisa loudness integrado (EBU R128 / LUFS) e True Peak sem modificar arquivos."""
+    """Analisa loudness integrado (EBU R128 / LUFS) e True Peak em paralelo + cache SQLite."""
     ffmpeg = get_ffmpeg_bin()
     if not ffmpeg:
         return {"sucesso": False, "erro": "FFmpeg não encontrado"}
@@ -697,48 +1009,119 @@ def analyze_gain_batch(paths: List[str], target_lufs: float = -9.0, emit: bool =
     total = len(paths)
     resultados: List[Dict[str, Any]] = []
     erros = 0
-    for idx, raw_p in enumerate(paths, 1):
+    cache_conn = _open_format_cache()
+    cache_map = _load_format_cache_map(cache_conn)
+    to_eval: List[tuple] = []
+
+    for raw_p in paths:
         p = Path(os.path.expanduser(str(raw_p)))
-        item: Dict[str, Any] = {"caminho_absoluto": str(p), "nome": p.name, "sucesso": False}
+        p_norm = unicodedata.normalize("NFC", str(p))
         if not p.is_file():
-            item["erro"] = "Arquivo não encontrado"
             erros += 1
+            item = {"caminho_absoluto": p_norm, "nome": p.name, "sucesso": False, "erro": "Arquivo não encontrado"}
+            resultados.append(item)
+            if emit:
+                print(json.dumps({
+                    "tipo": "progresso",
+                    "processados": len(resultados),
+                    "total": total,
+                    "arquivo": p.name,
+                    "resultado": item,
+                }, ensure_ascii=False), flush=True)
+            continue
+
+        mtime_ns, sz = _file_sig(p)
+        hit = cache_map.get(p_norm)
+        if hit is not None and hit[1] == mtime_ns and hit[2] == sz and hit[10] is not None:
+            input_i = float(hit[10])
+            input_tp = float(hit[11] or 0.0)
+            item = {
+                "caminho_absoluto": p_norm,
+                "nome": p.name,
+                "sucesso": True,
+                "lufs": round(input_i, 2),
+                "true_peak": round(input_tp, 2),
+                "gain_db": round(target_lufs - input_i, 2),
+                "target_lufs": target_lufs,
+                "cached": True,
+            }
+            resultados.append(item)
+            if emit:
+                print(json.dumps({
+                    "tipo": "progresso",
+                    "processados": len(resultados),
+                    "total": total,
+                    "arquivo": p.name,
+                    "resultado": item,
+                }, ensure_ascii=False), flush=True)
         else:
-            cmd = [
-                ffmpeg, "-hide_banner", "-nostats",
-                "-i", str(p),
-                "-af", f"loudnorm=I={target_lufs}:TP=-1.0:LRA=7:print_format=json",
-                "-f", "null", "-",
-            ]
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-                stderr = proc.stderr or ""
-                m = re.search(r"\{[\s\S]*?\"input_i\"[\s\S]*?\}", stderr)
-                if not m:
-                    raise RuntimeError("Não foi possível ler medição LUFS")
-                data = json.loads(m.group(0))
-                input_i = float(data.get("input_i", target_lufs))
-                input_tp = float(data.get("input_tp", 0.0))
-                gain_db = round(target_lufs - input_i, 2)
-                item.update({
-                    "sucesso": True,
-                    "lufs": round(input_i, 2),
-                    "true_peak": round(input_tp, 2),
-                    "gain_db": gain_db,
-                    "target_lufs": target_lufs,
-                })
-            except Exception as exc:
-                item["erro"] = str(exc)
-                erros += 1
-        resultados.append(item)
-        if emit:
-            print(json.dumps({
-                "tipo": "progresso",
-                "processados": idx,
-                "total": total,
-                "arquivo": p.name,
-                "resultado": item,
-            }, ensure_ascii=False), flush=True)
+            to_eval.append((p, p_norm, mtime_ns, sz))
+
+    def _measure_ebur128(entry):
+        p, p_norm, mtime_ns, sz = entry
+        item: Dict[str, Any] = {"caminho_absoluto": p_norm, "nome": p.name, "sucesso": False}
+        cmd = [
+            ffmpeg, "-threads", "1", "-hide_banner", "-nostats",
+            "-i", str(p),
+            "-vn",
+            "-af", "ebur128=peak=true:framelog=quiet",
+            "-f", "null", "-",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            stderr = proc.stderr or ""
+            m_i = re.search(r"I:\s*([-+]?\d+(?:\.\d+)?)\s*LUFS", stderr)
+            if not m_i:
+                raise RuntimeError("Não foi possível ler medição LUFS")
+            input_i = float(m_i.group(1))
+            m_tp = re.search(r"Peak:\s*([-+]?\d+(?:\.\d+)?)\s*dBFS", stderr)
+            input_tp = float(m_tp.group(1)) if m_tp else 0.0
+            gain_db = round(target_lufs - input_i, 2)
+            item.update({
+                "sucesso": True,
+                "lufs": round(input_i, 2),
+                "true_peak": round(input_tp, 2),
+                "gain_db": gain_db,
+                "target_lufs": target_lufs,
+            })
+        except Exception as exc:
+            item["erro"] = str(exc)
+        return entry, item
+
+    if to_eval:
+        workers = _optimal_workers(str(to_eval[0][0]))
+        pending_rows: List[tuple] = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_measure_ebur128, it) for it in to_eval]
+            for fut in as_completed(futs):
+                (_, p_norm, mtime_ns, sz), item = fut.result()
+                if not item.get("sucesso"):
+                    erros += 1
+                else:
+                    pending_rows.append((
+                        p_norm, mtime_ns, sz, 0, 0, 0.0,
+                        None, "", None, "", item["lufs"], item["true_peak"], None, "",
+                    ))
+                    if len(pending_rows) >= 50:
+                        _upsert_format_cache_batch(cache_conn, pending_rows)
+                        pending_rows.clear()
+                resultados.append(item)
+                if emit:
+                    print(json.dumps({
+                        "tipo": "progresso",
+                        "processados": len(resultados),
+                        "total": total,
+                        "arquivo": item["nome"],
+                        "resultado": item,
+                    }, ensure_ascii=False), flush=True)
+        if pending_rows:
+            _upsert_format_cache_batch(cache_conn, pending_rows)
+
+    if cache_conn is not None:
+        try:
+            cache_conn.close()
+        except Exception:
+            pass
 
     final = {
         "tipo": "fim",
