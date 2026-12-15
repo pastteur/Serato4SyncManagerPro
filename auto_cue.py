@@ -382,36 +382,16 @@ def get_ffmpeg_bin():
     return None
 
 
-def detect_audio_transients(filepath_str: str, duration_sec: float) -> dict:
-    """
-    Analisa os transientes reais de áudio (onsets) via decodificação PCM mono pelo FFmpeg,
-    separando claramente a detecção de silêncio da detecção de beat/onset e calculando
-    um score de confiança objetivo (0.0 a 1.0).
-    """
-    if not filepath_str or not os.path.exists(filepath_str) or duration_sec < 1.0:
-        return {
-            "first_beat_ms": None,
-            "silence_end_ms": None,
-            "has_transient": False,
-            "confiavel": False,
-            "confianca": 0.0,
-            "motivo": "arquivo_ou_duracao_invalida",
-        }
-
-    ffmpeg_bin = get_ffmpeg_bin()
-    if not ffmpeg_bin:
-        return {
-            "first_beat_ms": None,
-            "silence_end_ms": None,
-            "has_transient": False,
-            "confiavel": False,
-            "confianca": 0.0,
-            "motivo": "ffmpeg_indisponivel",
-        }
-
+def _analyze_transient_window(
+    ffmpeg_bin: str,
+    filepath_str: str,
+    window_sec: float,
+    sustained_db_threshold: float = -22.0,
+    sustained_min_frames: int = 500,
+) -> dict:
+    """Decodifica até `window_sec` segundos via FFmpeg e detecta o primeiro transiente/entrada musical."""
     sr = 10000
     hop = 100  # 10 ms exatos por quadro
-    window_sec = min(20.0, max(1.0, float(duration_sec)))
 
     try:
         cmd = [
@@ -520,12 +500,11 @@ def detect_audio_transients(filepath_str: str, duration_sec: float) -> dict:
                         "motivo": "ataque_imediato",
                     }
 
-            # Fallback para faixas musicais reais (ex.: Pop Rock / Acústico / Guitarra)
-            # com >= 10s decodificados e energia musical sustentada (>= 5s acima de -22 dB)
-            # que não possuem salto percussivo brusco de 2.5x em 50ms na intro.
+            # Fallback para faixas musicais reais (ex.: Pop Rock / Acústico / Intro longa)
+            # com >= 10s decodificados e energia musical sustentada.
             if num_frames >= 1000:
-                loud_frames = [i for i, d in enumerate(db_list) if d >= -22.0]
-                if len(loud_frames) >= 500:
+                loud_frames = [i for i, d in enumerate(db_list) if d >= sustained_db_threshold]
+                if len(loud_frames) >= sustained_min_frames:
                     entry_idx = loud_frames[0]
                     entry_ms = max(100, int(entry_idx * 10))
                     return {
@@ -567,6 +546,59 @@ def detect_audio_transients(filepath_str: str, duration_sec: float) -> dict:
             "confianca": 0.0,
             "motivo": f"erro_analise: {e}",
         }
+
+
+def detect_audio_transients(filepath_str: str, duration_sec: float) -> dict:
+    """
+    Analisa os transientes reais de áudio (onsets) via decodificação PCM mono pelo FFmpeg,
+    separando claramente a detecção de silêncio da detecção de beat/onset e calculando
+    um score de confiança objetivo (0.0 a 1.0).
+    Aplica a regra padrão (janela de 20s) primeiro; apenas se falhar, reavalia com
+    janela estendida (até 45s) e limiar de entrada sustentada mais flexível.
+    """
+    if not filepath_str or not os.path.exists(filepath_str) or duration_sec < 1.0:
+        return {
+            "first_beat_ms": None,
+            "silence_end_ms": None,
+            "has_transient": False,
+            "confiavel": False,
+            "confianca": 0.0,
+            "motivo": "arquivo_ou_duracao_invalida",
+        }
+
+    ffmpeg_bin = get_ffmpeg_bin()
+    if not ffmpeg_bin:
+        return {
+            "first_beat_ms": None,
+            "silence_end_ms": None,
+            "has_transient": False,
+            "confiavel": False,
+            "confianca": 0.0,
+            "motivo": "ffmpeg_indisponivel",
+        }
+
+    window_sec = min(20.0, max(1.0, float(duration_sec)))
+    res = _analyze_transient_window(ffmpeg_bin, filepath_str, window_sec)
+
+    # Apenas nos casos de falha na análise padrão, reavalia com janela maior (até 45s)
+    # e limiar de entrada sustentada mais flexível (-28 dB por >= 2s).
+    if (
+        not res.get("confiavel")
+        and float(duration_sec) >= 25.0
+        and res.get("motivo") in ("sem_transiente_confiavel", "silencio_continuo")
+    ):
+        extended_window = min(45.0, float(duration_sec))
+        fallback_res = _analyze_transient_window(
+            ffmpeg_bin,
+            filepath_str,
+            extended_window,
+            sustained_db_threshold=-28.0,
+            sustained_min_frames=200,
+        )
+        if fallback_res.get("confiavel"):
+            return fallback_res
+
+    return res
 
 
 def calculate_smart_cues_detailed(duration_sec: float, bpm_float: float = 0.0, filepath_str: str = "") -> dict:
