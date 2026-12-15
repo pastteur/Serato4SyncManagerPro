@@ -954,6 +954,191 @@ def _is_standard_autocue_set(cue_list: list, duration_sec: float = 0.0) -> bool:
     return True
 
 
+CUES_SCAN_CACHE_PATH = Path.home() / ".serato_cues_scan_cache.sqlite"
+_SKIP_WALK_DIRS = frozenset({"_Serato_", "_Serato_Backup", "System Volume Information", "$RECYCLE.BIN"})
+
+
+def _open_cues_scan_cache():
+    try:
+        CUES_SCAN_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(CUES_SCAN_CACHE_PATH), timeout=15.0)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS cues_scan_cache (
+                path_norm TEXT PRIMARY KEY,
+                mtime_ns INTEGER NOT NULL,
+                file_size INTEGER NOT NULL,
+                duracao_seg REAL NOT NULL DEFAULT 0.0,
+                bpm REAL NOT NULL DEFAULT 0.0,
+                tem_cues INTEGER NOT NULL DEFAULT 0,
+                is_custom INTEGER NOT NULL DEFAULT 0,
+                total_cues INTEGER NOT NULL DEFAULT 0,
+                cue_labels_json TEXT NOT NULL DEFAULT '[]',
+                erro_msg TEXT NOT NULL DEFAULT ''
+            );
+        """)
+        conn.commit()
+        return conn
+    except Exception:
+        return None
+
+
+def _inspect_cue_file_record(args):
+    full_p, rel_folder, fname = args
+    has_cues = False
+    cue_list = []
+    dur = 0.0
+    bpm = 0.0
+    erro_msg = ""
+    try:
+        audio = mutagen.File(str(full_p))
+        if audio is not None:
+            dur = float(getattr(audio.info, 'length', 0.0) or 0.0)
+            if 'TBPM' in audio:
+                try:
+                    bpm = float(str(audio['TBPM']).strip().replace(',', '.'))
+                except Exception:
+                    pass
+            if 'GEOB:Serato Markers2' in audio:
+                raw_m2 = audio['GEOB:Serato Markers2'].data
+                cues_in = extract_cues_from_raw_tag(raw_m2)
+                if cues_in:
+                    has_cues = True
+                    cue_list = cues_in
+            elif 'GEOB:Serato Markers_' in audio:
+                raw_m1 = audio['GEOB:Serato Markers_'].data
+                if raw_m1 and len(raw_m1) > 0:
+                    has_cues = True
+        else:
+            erro_msg = "Formato de arquivo incompatível ou corrompido"
+    except Exception as e:
+        erro_msg = str(e)
+
+    is_custom = False
+    if has_cues and not erro_msg:
+        is_custom = not _is_standard_autocue_set(cue_list, duration_sec=dur)
+    cue_labels_summary = [f"#{c.get('index', i+1)} {c.get('label', '')}".strip() for i, c in enumerate(cue_list)]
+    return {
+        "full_p": full_p,
+        "rel_folder": rel_folder,
+        "fname": fname,
+        "dur": round(dur, 1),
+        "bpm": bpm,
+        "has_cues": has_cues,
+        "is_custom": is_custom,
+        "total_cues": len(cue_list),
+        "cue_labels": cue_labels_summary,
+        "erro_msg": erro_msg,
+    }
+
+
+def _collect_cue_scan_records(base_path: Path, target_dir: Path, crate_raiz: str, subcrate: str, include_subcrates: bool):
+    import unicodedata
+    dir_errors = []
+    raw_entries = []
+
+    def _on_walk_error(os_err):
+        dir_errors.append(str(os_err))
+
+    for root, dirs, files in os.walk(str(target_dir), onerror=_on_walk_error):
+        dirs[:] = [d for d in dirs if not d.startswith('.') and d not in _SKIP_WALK_DIRS]
+        if crate_raiz and not include_subcrates and not subcrate:
+            if root != str(target_dir):
+                dirs.clear()
+                continue
+            dirs.clear()
+        rel_folder = os.path.relpath(root, str(base_path))
+        for f in files:
+            if f.startswith('._') or f.startswith('.'):
+                continue
+            if Path(f).suffix.lower() in ('.mp3', '.m4a', '.flac', '.wav', '.aiff'):
+                raw_entries.append((Path(root) / f, rel_folder, f))
+
+    conn = _open_cues_scan_cache()
+    cache_map = {}
+    if conn is not None:
+        try:
+            cur = conn.execute(
+                "SELECT path_norm, mtime_ns, file_size, duracao_seg, bpm, tem_cues, is_custom, total_cues, cue_labels_json, erro_msg FROM cues_scan_cache;"
+            )
+            cache_map = {row[0]: row for row in cur.fetchall()}
+        except Exception:
+            cache_map = {}
+
+    records = [None] * len(raw_entries)
+    to_inspect = []
+
+    for idx, (full_p, rel_folder, fname) in enumerate(raw_entries):
+        p_norm = unicodedata.normalize("NFC", str(full_p))
+        try:
+            st = full_p.stat()
+            sz = int(st.st_size)
+            mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000)))
+        except OSError:
+            sz = 0
+            mtime_ns = 0
+        hit = cache_map.get(p_norm)
+        if hit is not None and hit[1] == mtime_ns and hit[2] == sz:
+            try:
+                labels = json.loads(hit[8] or "[]")
+            except Exception:
+                labels = []
+            records[idx] = {
+                "full_p": full_p,
+                "rel_folder": rel_folder,
+                "fname": fname,
+                "dur": float(hit[3] or 0.0),
+                "bpm": float(hit[4] or 0.0),
+                "has_cues": bool(hit[5]),
+                "is_custom": bool(hit[6]),
+                "total_cues": int(hit[7] or 0),
+                "cue_labels": labels,
+                "erro_msg": hit[9] or "",
+            }
+        else:
+            to_inspect.append((idx, full_p, rel_folder, fname, p_norm, mtime_ns, sz))
+
+    if to_inspect:
+        is_ext = str(target_dir).startswith("/Volumes/")
+        workers = 4 if is_ext else min(8, max(2, os.cpu_count() or 4))
+        args_list = [(it[1], it[2], it[3]) for it in to_inspect]
+        if len(args_list) > 24:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                inspected = list(pool.map(_inspect_cue_file_record, args_list, chunksize=16))
+        else:
+            inspected = [_inspect_cue_file_record(a) for a in args_list]
+
+        pending_rows = []
+        for (idx, _, _, _, p_norm, mtime_ns, sz), rec in zip(to_inspect, inspected):
+            records[idx] = rec
+            pending_rows.append((
+                p_norm, mtime_ns, sz, rec["dur"], rec["bpm"],
+                1 if rec["has_cues"] else 0, 1 if rec["is_custom"] else 0,
+                rec["total_cues"], json.dumps(rec["cue_labels"], ensure_ascii=False),
+                rec["erro_msg"],
+            ))
+        if conn is not None and pending_rows:
+            try:
+                conn.executemany("""
+                    INSERT OR REPLACE INTO cues_scan_cache (
+                        path_norm, mtime_ns, file_size, duracao_seg, bpm,
+                        tem_cues, is_custom, total_cues, cue_labels_json, erro_msg
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """, pending_rows)
+                conn.commit()
+            except Exception:
+                pass
+
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    return [r for r in records if r is not None], dir_errors
+
+
 def audit_crate_cues_detailed(
     mp3_base_dir: str,
     crate_raiz: str = "",
@@ -962,10 +1147,7 @@ def audit_crate_cues_detailed(
 ):
     """
     Realiza uma auditoria aprofundada de todas as faixas da Crate ou Subcrate,
-    detectando Hot Cues gravados, identificando se são os Auto-Cues padrão ou Hot Cues manuais de DJ
-    (considerando quantidade, índices únicos, rótulos, cores e posições),
-    e listando o que já está implantado vs pendente sem qualquer limite de paginação.
-    Falha explicitamente quando Mutagen estiver ausente ou houver diretórios inacessíveis.
+    usando ThreadPoolExecutor + cache SQLite incremental.
     """
     if mutagen is None:
         return {
@@ -1009,106 +1191,52 @@ def audit_crate_cues_detailed(
             "items": []
         }
 
-    total_tracks = 0
+    records, dir_errors = _collect_cue_scan_records(base_path, target_dir, crate_raiz, subcrate, include_subcrates)
+    total_tracks = len(records)
     total_with_cues = 0
     total_custom = 0
     total_padrao = 0
     total_erros = 0
     items = []
-    dir_errors = []
 
-    def _on_walk_error(os_err):
-        dir_errors.append(str(os_err))
+    for idx, rec in enumerate(records, 1):
+        erro_msg = rec["erro_msg"] or None
+        has_cues = rec["has_cues"]
+        if erro_msg:
+            total_erros += 1
+            status_item = "Erro de Leitura"
+            tipo_cue = f"Falha na Análise: {erro_msg}"
+        elif has_cues:
+            total_with_cues += 1
+            status_item = "Gravado"
+            if rec["is_custom"]:
+                total_custom += 1
+                tipo_cue = "Personalizado DJ (Protegido)"
+            else:
+                total_padrao += 1
+                tipo_cue = "Auto-Cue Padrão"
+        else:
+            status_item = "Pendente"
+            tipo_cue = "Sem Cues"
 
-    for root, dirs, files in os.walk(str(target_dir), onerror=_on_walk_error):
-        if '/.' in root or '\\.' in root:
-            continue
-        if crate_raiz and not include_subcrates and not subcrate:
-            if root != str(target_dir):
-                dirs.clear()
-                continue
-            dirs.clear()
+        crate_parts = [p for p in rec["rel_folder"].replace('\\', '/').split('/') if p]
+        c_raiz = crate_parts[0] if crate_parts else "Raiz"
 
-        rel_folder = os.path.relpath(root, str(base_path))
-
-        for f in files:
-            if f.startswith('._') or f.startswith('.'):
-                continue
-            ext = Path(f).suffix.lower()
-            if ext in ('.mp3', '.m4a', '.flac', '.wav', '.aiff'):
-                total_tracks += 1
-                full_p = Path(root) / f
-                has_cues = False
-                cue_list = []
-                dur = 0.0
-                bpm = 0.0
-                tipo_cue = "Sem Cues"
-                erro_msg = None
-
-                try:
-                    audio = mutagen.File(str(full_p))
-                    if audio is not None:
-                        dur = getattr(audio.info, 'length', 0.0)
-                        if 'TBPM' in audio:
-                            try:
-                                bpm = float(str(audio['TBPM']).strip().replace(',', '.'))
-                            except Exception:
-                                pass
-                        if 'GEOB:Serato Markers2' in audio:
-                            raw_m2 = audio['GEOB:Serato Markers2'].data
-                            cues_in = extract_cues_from_raw_tag(raw_m2)
-                            if cues_in:
-                                has_cues = True
-                        elif 'GEOB:Serato Markers_' in audio:
-                            raw_m1 = audio['GEOB:Serato Markers_'].data
-                            if raw_m1 and len(raw_m1) > 0:
-                                has_cues = True
-                                cue_list = cues_in
-                        elif 'GEOB:Serato Markers_' in audio:
-                            has_cues = True
-                    else:
-                        erro_msg = "Formato de arquivo incompatível ou corrompido"
-                except Exception as e:
-                    erro_msg = str(e)
-
-                if erro_msg:
-                    total_erros += 1
-                    status_item = "Erro de Leitura"
-                    tipo_cue = f"Falha na Análise: {erro_msg}"
-                elif has_cues:
-                    total_with_cues += 1
-                    status_item = "Gravado"
-
-                    is_custom = not _is_standard_autocue_set(cue_list, duration_sec=dur)
-                    if is_custom:
-                        total_custom += 1
-                        tipo_cue = "Personalizado DJ (Protegido)"
-                    else:
-                        total_padrao += 1
-                        tipo_cue = "Auto-Cue Padrão"
-                else:
-                    status_item = "Pendente"
-
-                crate_parts = [p for p in rel_folder.replace('\\', '/').split('/') if p]
-                c_raiz = crate_parts[0] if crate_parts else "Raiz"
-
-                cue_labels_summary = [f"#{c.get('index', i+1)} {c.get('label', '')}".strip() for i, c in enumerate(cue_list)]
-
-                items.append({
-                    "id": f"audit-cue-{total_tracks}",
-                    "caminho": str(full_p),
-                    "arquivo": f,
-                    "pasta": rel_folder,
-                    "crate": c_raiz,
-                    "duracao_seg": round(dur, 1),
-                    "bpm": round(bpm),
-                    "tem_cues": has_cues,
-                    "tipo_cue": tipo_cue,
-                    "total_cues": len(cue_list),
-                    "cue_labels": cue_labels_summary,
-                    "status": status_item,
-                    "erro": erro_msg
-                })
+        items.append({
+            "id": f"audit-cue-{idx}",
+            "caminho": str(rec["full_p"]),
+            "arquivo": rec["fname"],
+            "pasta": rec["rel_folder"],
+            "crate": c_raiz,
+            "duracao_seg": rec["dur"],
+            "bpm": round(rec["bpm"]),
+            "tem_cues": has_cues,
+            "tipo_cue": tipo_cue,
+            "total_cues": rec["total_cues"],
+            "cue_labels": rec["cue_labels"],
+            "status": status_item,
+            "erro": erro_msg
+        })
 
     pendentes_reais = total_tracks - total_with_cues - total_erros
     varredura_incompleta = len(dir_errors) > 0
@@ -1141,7 +1269,7 @@ def scan_crate_cues(
     limit: int = 150,
     offset: int = 0
 ):
-    """Varre faixas da Crate ou Subcrate verificando existência de Hot Cues gravados."""
+    """Varre faixas da Crate ou Subcrate usando ThreadPoolExecutor + cache SQLite incremental."""
     if mutagen is None:
         return {
             "sucesso": False,
@@ -1178,72 +1306,29 @@ def scan_crate_cues(
             "items": []
         }
 
-    total_tracks = 0
-    total_with_cues = 0
+    records, dir_errors = _collect_cue_scan_records(base_path, target_dir, crate_raiz, subcrate, include_subcrates)
+    total_tracks = len(records)
+    total_with_cues = sum(1 for r in records if r["has_cues"])
+
+    sliced = records[offset:] if offset > 0 else records
+    if limit and limit > 0:
+        sliced = sliced[:limit]
+
     items = []
-    dir_errors = []
-
-    def _on_walk_error(os_err):
-        dir_errors.append(str(os_err))
-
-    for root, dirs, files in os.walk(str(target_dir), onerror=_on_walk_error):
-        if '/.' in root or '\\.' in root:
-            continue
-        if crate_raiz and not include_subcrates and not subcrate:
-            if root != str(target_dir):
-                dirs.clear()
-                continue
-            dirs.clear()
-
-        rel_folder = os.path.relpath(root, str(base_path))
-
-        for f in files:
-            if f.startswith('._') or f.startswith('.'):
-                continue
-            ext = Path(f).suffix.lower()
-            if ext in ('.mp3', '.m4a', '.flac', '.wav', '.aiff'):
-                total_tracks += 1
-                full_p = Path(root) / f
-                has_cues = False
-                dur = 0.0
-                bpm = 0.0
-
-                try:
-                    audio = mutagen.File(str(full_p))
-                    if audio is not None:
-                        dur = getattr(audio.info, 'length', 0.0)
-                        if 'TBPM' in audio:
-                            try: bpm = float(str(audio['TBPM']).strip().replace(',', '.'))
-                            except Exception: pass
-                        if 'GEOB:Serato Markers2' in audio:
-                            raw_m2 = audio['GEOB:Serato Markers2'].data
-                            cues_in = extract_cues_from_raw_tag(raw_m2)
-                            if cues_in:
-                                has_cues = True
-                        elif 'GEOB:Serato Markers_' in audio:
-                            raw_m1 = audio['GEOB:Serato Markers_'].data
-                            if raw_m1 and len(raw_m1) > 0:
-                                has_cues = True
-                except Exception:
-                    pass
-
-                if has_cues:
-                    total_with_cues += 1
-
-                if total_tracks > offset and (not limit or limit <= 0 or len(items) < limit):
-                    crate_parts = [p for p in rel_folder.replace('\\', '/').split('/') if p]
-                    c_raiz = crate_parts[0] if crate_parts else ""
-                    items.append({
-                        "id": f"cue-{total_tracks}",
-                        "caminho": str(full_p),
-                        "arquivo": f,
-                        "pasta": rel_folder,
-                        "crate": c_raiz,
-                        "duracao_seg": round(dur, 1),
-                        "bpm": round(bpm),
-                        "tem_cues": has_cues,
-                        "status": "Gravado" if has_cues else "Pendente"
-                    })
+    for idx, rec in enumerate(sliced, offset + 1):
+        crate_parts = [p for p in rec["rel_folder"].replace('\\', '/').split('/') if p]
+        c_raiz = crate_parts[0] if crate_parts else ""
+        items.append({
+            "id": f"cue-{idx}",
+            "caminho": str(rec["full_p"]),
+            "arquivo": rec["fname"],
+            "pasta": rec["rel_folder"],
+            "crate": c_raiz,
+            "duracao_seg": rec["dur"],
+            "bpm": round(rec["bpm"]),
+            "tem_cues": rec["has_cues"],
+            "status": "Gravado" if rec["has_cues"] else "Pendente"
+        })
 
     varredura_incompleta = len(dir_errors) > 0
     result = {

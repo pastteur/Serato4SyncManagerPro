@@ -91,6 +91,7 @@ export const AutoCueGenerator: React.FC<AutoCueGeneratorProps> = ({
   // Filtros de busca e status para Hot Cues
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'hasCues' | 'custom' | 'selected'>('all');
+  const [visibleLimit, setVisibleLimit] = useState<number>(150);
 
   const filteredTracks = useMemo(() => {
     let result = [...tracks];
@@ -840,7 +841,7 @@ export const AutoCueGenerator: React.FC<AutoCueGeneratorProps> = ({
                 <p className="text-slate-600 mt-1">Ajuste o termo de busca ou selecione outra Crate.</p>
               </div>
             ) : (
-              filteredTracks.map((t) => {
+              filteredTracks.slice(0, visibleLimit).map((t) => {
                 const isCurrent = selectedFile === t.caminho;
                 const isSelected = selectedTrackIds.has(t.id);
                 const isCustom = t.tipo_cue?.includes('Personalizado');
@@ -940,6 +941,17 @@ export const AutoCueGenerator: React.FC<AutoCueGeneratorProps> = ({
                   </div>
                 );
               })
+            )}
+            {filteredTracks.length > visibleLimit && (
+              <div className="p-3 flex items-center justify-center bg-black/20">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((v) => v + 250)}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 cursor-pointer"
+                >
+                  Mostrar mais ({(filteredTracks.length - visibleLimit).toLocaleString()} restantes)
+                </button>
+              </div>
             )}
           </div>
         </div>

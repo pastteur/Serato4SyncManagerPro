@@ -3950,35 +3950,39 @@ mod commands {
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> Result<String, String> {
-        let mut cmd = find_python_cmd(Some(&app), "auto_cue.py")?;
-        cmd.arg("--scan-crate");
-        cmd.arg("--mp3");
-        cmd.arg(&mp3_path);
-        if let Some(cr) = crate_raiz {
-            if !cr.is_empty() {
-                cmd.arg("--crate-raiz");
-                cmd.arg(cr);
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut cmd = find_python_cmd(Some(&app), "auto_cue.py")?;
+            cmd.arg("--scan-crate");
+            cmd.arg("--mp3");
+            cmd.arg(&mp3_path);
+            if let Some(cr) = crate_raiz {
+                if !cr.is_empty() {
+                    cmd.arg("--crate-raiz");
+                    cmd.arg(cr);
+                }
             }
-        }
-        if let Some(sub) = subcrate {
-            if !sub.is_empty() {
-                cmd.arg("--subcrate");
-                cmd.arg(sub);
+            if let Some(sub) = subcrate {
+                if !sub.is_empty() {
+                    cmd.arg("--subcrate");
+                    cmd.arg(sub);
+                }
             }
-        }
-        if let Some(false) = include_subcrates {
-            cmd.arg("--no-subcrates");
-        }
-        if let Some(l) = limit {
-            cmd.arg("--limit");
-            cmd.arg(l.to_string());
-        }
-        if let Some(o) = offset {
-            cmd.arg("--offset");
-            cmd.arg(o.to_string());
-        }
+            if let Some(false) = include_subcrates {
+                cmd.arg("--no-subcrates");
+            }
+            if let Some(l) = limit {
+                cmd.arg("--limit");
+                cmd.arg(l.to_string());
+            }
+            if let Some(o) = offset {
+                cmd.arg("--offset");
+                cmd.arg(o.to_string());
+            }
 
-        run_python_output_checked(cmd, "Falha ao escanear cues na crate", "Erro ao escanear cues na crate")
+            run_python_output_checked(cmd, "Falha ao escanear cues na crate", "Erro ao escanear cues na crate")
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de scan de cues: {}", e))?
     }
 
     #[tauri::command]
@@ -3989,39 +3993,43 @@ mod commands {
         subcrate: Option<String>,
         include_subcrates: Option<bool>,
     ) -> Result<String, String> {
-        let mut cmd = find_python_cmd(Some(&app), "auto_cue.py")?;
-        cmd.arg("--audit-crate");
-        cmd.arg("--mp3");
-        cmd.arg(&mp3_path);
-        if let Some(cr) = crate_raiz {
-            if !cr.is_empty() {
-                cmd.arg("--crate-raiz");
-                cmd.arg(cr);
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut cmd = find_python_cmd(Some(&app), "auto_cue.py")?;
+            cmd.arg("--audit-crate");
+            cmd.arg("--mp3");
+            cmd.arg(&mp3_path);
+            if let Some(cr) = crate_raiz {
+                if !cr.is_empty() {
+                    cmd.arg("--crate-raiz");
+                    cmd.arg(cr);
+                }
             }
-        }
-        if let Some(sub) = subcrate {
-            if !sub.is_empty() {
-                cmd.arg("--subcrate");
-                cmd.arg(sub);
+            if let Some(sub) = subcrate {
+                if !sub.is_empty() {
+                    cmd.arg("--subcrate");
+                    cmd.arg(sub);
+                }
             }
-        }
-        if let Some(false) = include_subcrates {
-            cmd.arg("--no-subcrates");
-        }
+            if let Some(false) = include_subcrates {
+                cmd.arg("--no-subcrates");
+            }
 
-        let output = cmd.output().map_err(|e| format!("Falha ao auditar cues na crate: {}", e))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            let output = cmd.output().map_err(|e| format!("Falha ao auditar cues na crate: {}", e))?;
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
 
-        if !output.status.success() {
-            let err_msg = if !stderr.trim().is_empty() {
-                format!("Erro na auditoria de cues: {}", stderr.trim())
-            } else {
-                format!("Erro na auditoria (código {}): {}", output.status.code().unwrap_or(-1), stdout.trim())
-            };
-            return Err(err_msg);
-        }
-        Ok(stdout)
+            if !output.status.success() {
+                let err_msg = if !stderr.trim().is_empty() {
+                    format!("Erro na auditoria de cues: {}", stderr.trim())
+                } else {
+                    format!("Erro na auditoria (código {}): {}", output.status.code().unwrap_or(-1), stdout.trim())
+                };
+                return Err(err_msg);
+            }
+            Ok(stdout)
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de auditoria de cues: {}", e))?
     }
 
     #[tauri::command]
