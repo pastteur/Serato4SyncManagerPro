@@ -74,6 +74,7 @@
       "../serato_binary.py": "serato_binary.py",
       "../reference_mapper.py": "reference_mapper.py",
       "../format_studio.py": "format_studio.py",
+      "../crate_review.py": "crate_review.py",
       "../bin": "bin",
       "../tools": "tools",
       "../vendor": "vendor"

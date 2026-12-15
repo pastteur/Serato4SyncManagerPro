@@ -2955,6 +2955,88 @@ mod commands {
         run_py_json_with_timeout(&app, "format_studio.py", &args, 300)
     }
 
+    #[tauri::command]
+    pub async fn inspect_crate_review(
+        app: AppHandle,
+        paths: Vec<String>,
+        crate_name: String,
+    ) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let payload = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+            let tmp_path = std::env::temp_dir().join(format!("crate_rev_insp_{}.json", generate_operacao_id()));
+            std::fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
+            let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+            run_py_json_with_timeout(
+                &app,
+                "crate_review.py",
+                &[
+                    "--inspect-json".into(),
+                    tmp_path.to_string_lossy().to_string(),
+                    "--crate-name".into(),
+                    crate_name,
+                ],
+                300,
+            )
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de inspeção de blocos: {}", e))?
+    }
+
+    #[tauri::command]
+    pub async fn apply_crate_review(
+        app: AppHandle,
+        items_json: String,
+        serato_path: String,
+        sync_mode: String,
+    ) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = bloqueio_serato_e_concorrencia(Some(&app), "aplicar revisão em blocos (arquivo/ID3/crates)")?;
+            let tmp_path = std::env::temp_dir().join(format!("crate_rev_apply_{}.json", generate_operacao_id()));
+            std::fs::write(&tmp_path, items_json).map_err(|e| e.to_string())?;
+            let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+            let mut args = vec![
+                "--apply-json".into(),
+                tmp_path.to_string_lossy().to_string(),
+                "--sync-mode".into(),
+                sync_mode,
+            ];
+            if !serato_path.trim().is_empty() {
+                args.push("--serato".into());
+                args.push(serato_path);
+            }
+            run_py_json_with_timeout(&app, "crate_review.py", &args, 600)
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de aplicação da revisão: {}", e))?
+    }
+
+    #[tauri::command]
+    pub async fn set_crate_review_marks(
+        app: AppHandle,
+        paths: Vec<String>,
+        reviewed: bool,
+    ) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let payload = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+            let tmp_path = std::env::temp_dir().join(format!("crate_rev_mark_{}.json", generate_operacao_id()));
+            std::fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
+            let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+            run_py_json_with_timeout(
+                &app,
+                "crate_review.py",
+                &[
+                    "--mark-json".into(),
+                    tmp_path.to_string_lossy().to_string(),
+                    "--reviewed".into(),
+                    if reviewed { "1".into() } else { "0".into() },
+                ],
+                120,
+            )
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de marcação de revisão: {}", e))?
+    }
+
     fn run_format_studio_streaming(
         app: &AppHandle,
         window: &Window,
@@ -5104,6 +5186,9 @@ pub fn run() {
             commands::apply_gain_batch,
             commands::clean_incompatible_filenames,
             commands::cancel_format_studio_task,
+            commands::inspect_crate_review,
+            commands::apply_crate_review,
+            commands::set_crate_review_marks,
             commands::export_html_report,
             commands::export_crate_m3u,
             commands::import_m3u_crate,

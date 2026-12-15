@@ -4,7 +4,7 @@ import {
   ChevronRight, ChevronDown, Layers, AlertTriangle, Copy, Check,
   ChevronsDown, ChevronsUp, Play, Wrench, ArrowDownAZ, ArrowUpAZ,
   Shuffle, Save, Edit3, MoreVertical, ShieldCheck, Sliders, GitMerge, X,
-  ChevronLeft
+  ChevronLeft, ArrowLeftRight, LayoutGrid, Loader2
 } from 'lucide-react';
 import { SyncSummary, CrateTreeItem, CrateTrack } from '../types';
 import { PlayingTrackInfo } from './AudioPlayerBar';
@@ -75,6 +75,28 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
   const [crossRefModalOpen, setCrossRefModalOpen] = useState<boolean>(false);
   const [crossRefCrate, setCrossRefCrate] = useState<string>('');
   const [subcrateSortMode, setSubcrateSortMode] = useState<'default' | 'count_desc' | 'count_asc'>('default');
+
+  // Modo Revisão em Blocos (Nomenclatura + ID3v2.3 + .crate sincronizados)
+  const [reviewMode, setReviewMode] = useState<boolean>(false);
+  const [reviewLoading, setReviewLoading] = useState<boolean>(false);
+  const [reviewApplying, setReviewApplying] = useState<boolean>(false);
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'divergent' | 'unreviewed' | 'reviewed'>('all');
+  const [syncMode, setSyncMode] = useState<'both' | 'id3' | 'file'>('both');
+  const [reviewRows, setReviewRows] = useState<Record<string, {
+    caminho_abs: string;
+    arquivo: string;
+    ext: string;
+    artist: string;
+    title: string;
+    remixer: string;
+    comment: string;
+    genre: string;
+    id3_artist: string;
+    id3_title: string;
+    consistency: 'ok' | 'divergent' | 'missing';
+    reviewed: boolean;
+    dirty?: boolean;
+  }>>({});
 
   useEffect(() => {
     const handleClick = () => setContextMenu(null);
@@ -216,6 +238,135 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     const start = (safePage - 1) * PAGE_SIZE;
     return displayedTracks.slice(start, start + PAGE_SIZE);
   }, [displayedTracks, safePage]);
+
+  const loadReviewData = async (tracksToLoad: CrateTrack[]) => {
+    if (!tracksToLoad.length) return;
+    setReviewLoading(true);
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const paths = tracksToLoad.map(t => t.caminho_abs || t.caminho_rel).filter(Boolean);
+      const crateLabel = activeCrate?.nome_exibicao || activeCrate?.subcrate || '';
+      const raw = await invoke<string>('inspect_crate_review', { paths, crateName: crateLabel });
+      const res = JSON.parse(raw);
+      if (res.sucesso && Array.isArray(res.items)) {
+        setReviewRows(prev => {
+          const next = { ...prev };
+          res.items.forEach((it: any) => {
+            if (!next[it.caminho_abs] || !next[it.caminho_abs].dirty) {
+              next[it.caminho_abs] = { ...it, dirty: false };
+            }
+          });
+          return next;
+        });
+      }
+    } catch (e) {
+      if (onAddLog) onAddLog(`❌ Erro ao carregar blocos da crate: ${e}`);
+    } finally {
+      setReviewLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (reviewMode && paginatedTracks.length > 0) {
+      loadReviewData(paginatedTracks);
+    }
+  }, [reviewMode, safePage, selectedCrateKey, paginatedTracks.length]);
+
+  const updateReviewField = (key: string, patch: Partial<{ artist: string; title: string; remixer: string; comment: string; genre: string }>) => {
+    setReviewRows(prev => {
+      const cur = prev[key];
+      if (!cur) return prev;
+      return { ...prev, [key]: { ...cur, ...patch, dirty: true } };
+    });
+  };
+
+  const splitParensFromTitle = (key: string) => {
+    setReviewRows(prev => {
+      const cur = prev[key];
+      if (!cur) return prev;
+      let t = cur.title;
+      const remixers: string[] = cur.remixer ? [cur.remixer] : [];
+      const comments: string[] = cur.comment ? [cur.comment] : [];
+      const rmxRe = /\b(remix|rmx|mix|extended|radio\s*edit|club|dub|vip|bootleg|mashup|edit|rework|flip|refix|instrumental|acapella|live|acoustic|intro|outro)\b/i;
+      t = t.replace(/\(([^()]+)\)|\[([^\[\]]+)\]/g, (_m, g1, g2) => {
+        const inner = (g1 || g2 || '').trim();
+        if (!inner) return '';
+        if (rmxRe.test(inner)) remixers.push(inner);
+        else comments.push(inner);
+        return '';
+      });
+      t = t.replace(/\s{2,}/g, ' ').trim();
+      return {
+        ...prev,
+        [key]: {
+          ...cur,
+          title: t,
+          remixer: remixers.join(' / '),
+          comment: comments.join(' / '),
+          dirty: true,
+        },
+      };
+    });
+  };
+
+  const applyReviewItems = async (itemsToApply: any[]) => {
+    if (!itemsToApply.length) return;
+    setReviewApplying(true);
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const raw = await invoke<string>('apply_crate_review', {
+        itemsJson: JSON.stringify(itemsToApply),
+        seratoPath: seratoPath || '',
+        syncMode,
+      });
+      const res = JSON.parse(raw);
+      if (res.sucesso) {
+        if (onAddLog) {
+          onAddLog(`✅ Revisão em blocos aplicada: ${res.aplicadas} faixa(s) gravada(s), ${res.crates_atualizadas} crate(s) atualizada(s), ${res.erros} erro(s).`);
+        }
+        setReviewRows(prev => {
+          const next = { ...prev };
+          (res.resultados || []).forEach((r: any) => {
+            if (r.sucesso && r.caminho_antigo) {
+              const old = next[r.caminho_antigo];
+              if (old) {
+                delete next[r.caminho_antigo];
+                next[r.caminho_novo || r.caminho_antigo] = {
+                  ...old,
+                  caminho_abs: r.caminho_novo || r.caminho_antigo,
+                  arquivo: r.arquivo_novo || old.arquivo,
+                  consistency: 'ok',
+                  reviewed: true,
+                  dirty: false,
+                };
+              }
+            }
+          });
+          return next;
+        });
+        if (onRefreshCrates) onRefreshCrates();
+      } else if (onAddLog) {
+        onAddLog(`❌ Revisão em blocos: ${res.erro || 'Falha ao aplicar'}`);
+      }
+    } catch (e) {
+      if (onAddLog) onAddLog(`❌ Erro ao gravar blocos: ${e}`);
+    } finally {
+      setReviewApplying(false);
+    }
+  };
+
+  const toggleReviewMark = async (key: string, reviewed: boolean) => {
+    setReviewRows(prev => {
+      const cur = prev[key];
+      return cur ? { ...prev, [key]: { ...cur, reviewed } } : prev;
+    });
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke<string>('set_crate_review_marks', { paths: [key], reviewed });
+    } catch {
+      /* ignore */
+    }
+  };
 
   const formatDistribution = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -800,6 +951,20 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                onClick={() => setReviewMode(v => !v)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                  reviewMode
+                    ? 'bg-amber-500 text-black border-amber-400 shadow-sm'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
+                }`}
+                title="Exibir cada faixa em bloquinhos coloridos (Artista, Título, Remixer, Comentário, Gênero) sincronizando arquivo + ID3v2.3 + crates"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>{reviewMode ? 'Sair dos Bloquinhos' : 'Revisão em Blocos'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleCopyTrackList}
                 disabled={displayedTracks.length === 0}
                 className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40"
@@ -916,12 +1081,269 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
             )}
           </div>
 
+          {/* Barra do Modo Revisão em Blocos */}
+          {reviewMode && (
+            <div className="px-3.5 py-2 bg-amber-950/20 border-b border-amber-500/30 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="font-bold text-amber-300 mr-1">Filtro:</span>
+                {([
+                  ['all', 'Todas'],
+                  ['divergent', 'Divergentes / Incompletas'],
+                  ['unreviewed', 'Não Revisadas'],
+                  ['reviewed', '✅ Revisadas'],
+                ] as const).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setReviewFilter(k)}
+                    className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer ${
+                      reviewFilter === k
+                        ? 'bg-amber-500 text-black border-amber-400'
+                        : 'bg-black/30 text-slate-300 border-white/10 hover:border-white/30'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <select
+                  value={syncMode}
+                  onChange={(e) => setSyncMode(e.target.value as 'both' | 'id3' | 'file')}
+                  className="bg-serato-dark border border-serato-cardBorder rounded-lg px-2 py-1 text-[11px] text-white"
+                  title="Define o que será gravado ao salvar os bloquinhos"
+                >
+                  <option value="both">Gravar Arquivo + ID3v2.3 + Crates</option>
+                  <option value="id3">Gravar Só Tags ID3v2.3</option>
+                  <option value="file">Renomear Só Arquivo + Crates</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={reviewApplying || Object.values(reviewRows).filter(r => r.dirty).length === 0}
+                  onClick={() => applyReviewItems(Object.values(reviewRows).filter(r => r.dirty))}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black hover:bg-emerald-400 font-bold text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                >
+                  {reviewApplying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>Aplicar Lote ({Object.values(reviewRows).filter(r => r.dirty).length})</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Tabela Paginada (Máx 100 linhas no DOM = instantâneo) */}
           <div className="overflow-y-auto flex-1 p-1 bg-[#06080d]">
             {paginatedTracks.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-slate-500 text-xs py-12">
                 <Music className="w-7 h-7 opacity-30 text-serato-cyan mb-2" />
                 <p>Nenhuma faixa encontrada nesta seleção.</p>
+              </div>
+            ) : reviewMode ? (
+              <div className="divide-y divide-white/10">
+                {reviewLoading && (
+                  <div className="p-3 text-xs text-amber-300 flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Lendo tags ID3v2.3 e decompondo bloquinhos da página atual...</span>
+                  </div>
+                )}
+                {paginatedTracks
+                  .filter((track) => {
+                    const key = track.caminho_abs || track.caminho_rel;
+                    const row = reviewRows[key];
+                    if (!row || reviewFilter === 'all') return true;
+                    if (reviewFilter === 'divergent') return row.consistency !== 'ok';
+                    if (reviewFilter === 'unreviewed') return !row.reviewed;
+                    if (reviewFilter === 'reviewed') return row.reviewed;
+                    return true;
+                  })
+                  .map((track, idx) => {
+                    const globalIdx = (safePage - 1) * PAGE_SIZE + idx + 1;
+                    const key = track.caminho_abs || track.caminho_rel;
+                    const row = reviewRows[key];
+                    const zebra = idx % 2 === 0 ? 'bg-[#0b101b]' : 'bg-[#121a2a]';
+                    const borderTone =
+                      row?.consistency === 'ok'
+                        ? 'border-l-emerald-500'
+                        : row?.consistency === 'divergent'
+                        ? 'border-l-amber-400'
+                        : 'border-l-rose-500';
+                    const fullTitlePreview = row
+                      ? row.remixer.trim()
+                        ? `${row.title.trim()} (${row.remixer.trim()})`
+                        : row.title.trim()
+                      : '';
+                    const filePreview = row
+                      ? `${row.artist.trim() ? `${row.artist.trim()} - ` : ''}${fullTitlePreview}${row.comment.trim() ? ` [${row.comment.trim()}]` : ''}${row.ext}`
+                      : track.nome;
+
+                    return (
+                      <div key={`${track.caminho_rel}-${globalIdx}`} className={`p-3 border-l-4 ${borderTone} ${zebra} hover:bg-white/[0.05] transition space-y-2`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-[10px] text-slate-400">#{globalIdx}</span>
+                            <span className="text-xs font-semibold text-white truncate max-w-[440px]" title={track.nome}>
+                              {track.nome}
+                            </span>
+                            {row?.consistency === 'divergent' && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                Arquivo ≠ ID3
+                              </span>
+                            )}
+                            {row?.consistency === 'missing' && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                                Incompleto
+                              </span>
+                            )}
+                            {row?.reviewed && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                ✅ Revisada
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {onPlayTrack && (
+                              <button
+                                type="button"
+                                onClick={() => onPlayTrack({ caminho: key, nome: track.nome })}
+                                className="p-1 rounded hover:bg-slate-700 text-amber-400 cursor-pointer"
+                                title="Ouvir faixa"
+                              >
+                                <Play className="w-3.5 h-3.5 fill-current" />
+                              </button>
+                            )}
+                            {onOpenFileInFinder && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenFileInFinder(key)}
+                                className="p-1 rounded hover:bg-slate-700 text-serato-cyan cursor-pointer"
+                                title="Mostrar no Finder"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {row && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleReviewMark(key, !row.reviewed)}
+                                  className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                                    row.reviewed
+                                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                      : 'bg-white/5 text-slate-300 border-white/15 hover:border-emerald-400/50'
+                                  }`}
+                                  title="Marcar/desmarcar como revisada"
+                                >
+                                  {row.reviewed ? 'Revisada' : 'Marcar OK'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={reviewApplying}
+                                  onClick={() => applyReviewItems([row])}
+                                  className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-serato-cyan text-black hover:brightness-110 disabled:opacity-40 cursor-pointer flex items-center gap-1"
+                                  title="Gravar alterações desta faixa (Enter)"
+                                >
+                                  <Save className="w-3 h-3" />
+                                  <span>Salvar</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {row && (
+                          <>
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-end">
+                              <div className="sm:col-span-3">
+                                <div className="flex items-center justify-between text-[9px] font-mono uppercase text-cyan-300 mb-0.5">
+                                  <span>Artista (TPE1)</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateReviewField(key, { artist: row.title, title: row.artist })}
+                                    className="text-amber-300 hover:text-white flex items-center gap-0.5 cursor-pointer"
+                                    title="Inverter Artista ↔ Título"
+                                  >
+                                    <ArrowLeftRight className="w-2.5 h-2.5" />
+                                    <span>⇄</span>
+                                  </button>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={row.artist}
+                                  onChange={(e) => updateReviewField(key, { artist: e.target.value })}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') applyReviewItems([row]); }}
+                                  className="w-full px-2 py-1 rounded-lg bg-cyan-950/35 border border-cyan-500/40 text-xs text-cyan-100 focus:outline-none focus:border-cyan-300"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-3">
+                                <div className="flex items-center justify-between text-[9px] font-mono uppercase text-emerald-300 mb-0.5">
+                                  <span>Título (TIT2)</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => splitParensFromTitle(key)}
+                                    className="text-purple-300 hover:text-white cursor-pointer"
+                                    title="Extrair (...) / [...] do título para Remixer/Comentário"
+                                  >
+                                    ⤓ Extrair ( )
+                                  </button>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={row.title}
+                                  onChange={(e) => updateReviewField(key, { title: e.target.value })}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') applyReviewItems([row]); }}
+                                  className="w-full px-2 py-1 rounded-lg bg-emerald-950/35 border border-emerald-500/40 text-xs text-emerald-100 focus:outline-none focus:border-emerald-300"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-2">
+                                <div className="text-[9px] font-mono uppercase text-purple-300 mb-0.5">Remixer / Versão</div>
+                                <input
+                                  type="text"
+                                  value={row.remixer}
+                                  onChange={(e) => updateReviewField(key, { remixer: e.target.value })}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') applyReviewItems([row]); }}
+                                  placeholder="ex: Extended Mix"
+                                  className="w-full px-2 py-1 rounded-lg bg-purple-950/35 border border-purple-500/40 text-xs text-purple-100 placeholder-purple-400/40 focus:outline-none focus:border-purple-300"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-2">
+                                <div className="text-[9px] font-mono uppercase text-amber-300 mb-0.5">Comentário (COMM)</div>
+                                <input
+                                  type="text"
+                                  value={row.comment}
+                                  onChange={(e) => updateReviewField(key, { comment: e.target.value })}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') applyReviewItems([row]); }}
+                                  placeholder="ex: Intro Limpa"
+                                  className="w-full px-2 py-1 rounded-lg bg-amber-950/35 border border-amber-500/40 text-xs text-amber-100 placeholder-amber-400/40 focus:outline-none focus:border-amber-300"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-2">
+                                <div className="text-[9px] font-mono uppercase text-pink-300 mb-0.5">Gênero / Crate</div>
+                                <input
+                                  type="text"
+                                  value={row.genre}
+                                  onChange={(e) => updateReviewField(key, { genre: e.target.value })}
+                                  onKeyDown={(e) => { if (e.key === 'Enter') applyReviewItems([row]); }}
+                                  className="w-full px-2 py-1 rounded-lg bg-pink-950/35 border border-pink-500/40 text-xs text-pink-100 focus:outline-none focus:border-pink-300"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="text-[10px] font-mono text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-0.5 pt-0.5">
+                              <span>
+                                📄 <strong className="text-slate-200">{filePreview}</strong>
+                              </span>
+                              <span className="text-slate-500">
+                                ID3 atual: <span className="text-slate-400">{row.id3_artist || '—'} / {row.id3_title || '—'}</span>
+                              </span>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
               </div>
             ) : (
               <table className="w-full text-left text-xs">
@@ -938,9 +1360,10 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                   {paginatedTracks.map((track, idx) => {
                     const globalIdx = (safePage - 1) * PAGE_SIZE + idx + 1;
                     const enrichedTrack = track as EnrichedCrateTrack;
+                    const zebraRow = idx % 2 === 0 ? 'bg-[#0b101b]' : 'bg-[#121927]';
 
                     return (
-                      <tr key={`${track.caminho_rel}-${globalIdx}`} className="hover:bg-white/[0.03] transition">
+                      <tr key={`${track.caminho_rel}-${globalIdx}`} className={`${zebraRow} hover:bg-serato-cyan/10 transition`}>
                         <td className="py-1.5 px-2.5 text-center text-slate-500">{globalIdx}</td>
                         <td className="py-1.5 px-2.5 text-slate-200 font-sans font-medium truncate max-w-[300px]" title={track.nome}>
                           {track.nome}
