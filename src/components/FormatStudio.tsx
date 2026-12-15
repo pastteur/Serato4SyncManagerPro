@@ -253,11 +253,11 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
     onAddLog(`📄 Lista com ${filteredTracks.length} caminhos absolutos exportada.`);
   };
 
-  const executeConversion = async (targetPaths: string[]) => {
+  const executeConversion = async (targetPaths: string[], reencodeMp3 = false) => {
     if (!isTauri || targetPaths.length === 0) return;
     setConverting(true);
     setProgress({ processados: 0, total: targetPaths.length });
-    onAddLog(`🔄 Iniciando conversão segura de ${targetPaths.length} faixa(s) para MP3 (${bitrate}, ${sampleRate} Hz)...`);
+    onAddLog(`🔄 Iniciando conversão/reamostragem segura de ${targetPaths.length} faixa(s) para MP3 (${bitrate}, ${sampleRate} Hz)...`);
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const raw = await invoke<string>('convert_tracks_to_mp3', {
@@ -266,6 +266,7 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
         sampleRate,
         seratoPath: seratoPath || '',
         overwrite: overwriteExisting,
+        reencodeMp3,
       });
       const res = JSON.parse(raw);
       if (res.sucesso) {
@@ -285,20 +286,24 @@ export const FormatStudio: React.FC<FormatStudioProps> = ({
   };
 
   const requestConvertSelected = () => {
-    const nonMp3Selected = Array.from(selectedPaths).filter((p) => !p.toLowerCase().endsWith('.mp3'));
-    if (nonMp3Selected.length === 0) {
-      onAddLog('⚠️ Selecione pelo menos uma faixa não-MP3 para converter.');
+    const allSelected = Array.from(selectedPaths);
+    if (allSelected.length === 0) {
+      onAddLog('⚠️ Selecione pelo menos uma faixa para converter ou reamostrar.');
       return;
     }
+    const mp3Count = allSelected.filter((p) => p.toLowerCase().endsWith('.mp3')).length;
+    const hasMp3 = mp3Count > 0;
     setConfirmState({
       open: true,
-      title: `Converter ${nonMp3Selected.length} faixa(s) para MP3?`,
-      message: `As faixas serão convertidas via FFmpeg para MP3 (${bitrate} CBR, ${sampleRate} Hz, ID3v2.3).`,
+      title: `Converter / Reamostrar ${allSelected.length} faixa(s) para MP3?`,
+      message: `As faixas selecionadas serão padronizadas via FFmpeg para MP3 (${bitrate} CBR, ${sampleRate} Hz, ID3v2.3)${
+        hasMp3 ? ` — incluindo ${mp3Count} .mp3 para correção de Sample Rate / CBR` : ''
+      }.`,
       detail:
         'Segurança: os arquivos originais são movidos para ~/.serato_quarentena_audio/format_studio (nunca apagados), tags/cues são preservados e as .crates do Serato são atualizadas automaticamente.',
       onConfirm: () => {
         setConfirmState((s) => ({ ...s, open: false }));
-        executeConversion(nonMp3Selected);
+        executeConversion(allSelected, hasMp3);
       },
     });
   };
