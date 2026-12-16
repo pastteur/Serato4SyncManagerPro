@@ -52,7 +52,15 @@ REVIEW_DB_PATH = Path.home() / ".serato_crate_review.sqlite"
 _REMIX_KEYWORDS_RE = re.compile(
     r"\b(remix|rmx|mix|extended|radio\s*edit|club|dub|vip|bootleg|mashup|edit|"
     r"rework|flip|refix|instrumental|acapella|acappella|ao\s*vivo|live|acoustic|"
-    r"intro|outro|clean|dirty|short|version)\b",
+    r"ac[uú]stico|unplugged|desplugado|pot[\s-]*pourri|medley|vers[aã]o|b[oô]nus|"
+    r"demo|ensaio|vinheta|dj\s*tool|intro|outro|clean|dirty|short|version|original)\b",
+    re.IGNORECASE,
+)
+_TRAILING_VERSION_RE = re.compile(
+    r"\s+(?:-+\s*)?((?:ao\s+vivo(?:\s+em\s+[^-()\[\]]+)?|ac[uú]stico|unplugged|"
+    r"desplugado|pot[\s-]+pourri|medley|extended(?:\s+mix)?|radio\s+edit|"
+    r"club\s+mix|instrumental|acapella|acappella|vers[aã]o\s+[^-()\[\]]+|"
+    r"[\w\s]+?\s+(?:remix|rmx|bootleg|mashup|vip|edit|rework|flip)))$",
     re.IGNORECASE,
 )
 _BAD_FS_RE = re.compile(r'[*?:"<>|\\/\x00-\x1f\x7f]')
@@ -120,6 +128,14 @@ def _split_parens_and_brackets(text: str):
     cleaned = re.sub(r"\(([^()]+)\)", _repl_paren, text)
     cleaned = re.sub(r"\[([^\[\]]+)\]", _repl_bracket, cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" -_")
+    # Também extrai sufixos de versão sem parênteses no final do título (ex: "... Ao Vivo", "... Acústico")
+    m_trail = _TRAILING_VERSION_RE.search(cleaned)
+    if m_trail:
+        trail_ver = m_trail.group(1).strip()
+        base_candidate = cleaned[:m_trail.start()].strip(" -_")
+        if base_candidate:
+            cleaned = base_candidate
+            remixers.append(trail_ver)
     return cleaned, " / ".join(remixers), " / ".join(comments)
 
 

@@ -332,7 +332,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
       let t = cur.title;
       const remixers: string[] = cur.remixer ? [cur.remixer] : [];
       const comments: string[] = cur.comment ? [cur.comment] : [];
-      const rmxRe = /\b(remix|rmx|mix|extended|radio\s*edit|club|dub|vip|bootleg|mashup|edit|rework|flip|refix|instrumental|acapella|live|acoustic|intro|outro)\b/i;
+      const rmxRe = /\b(remix|rmx|mix|extended|radio\s*edit|club|dub|vip|bootleg|mashup|edit|rework|flip|refix|instrumental|acapella|acappella|ao\s*vivo|live|acoustic|ac[uú]stico|unplugged|desplugado|pot[\s-]*pourri|medley|vers[aã]o|b[oô]nus|demo|ensaio|vinheta|dj\s*tool|intro|outro|clean|dirty|short|version|original)\b/i;
       t = t.replace(/\(([^()]+)\)|\[([^\[\]]+)\]/g, (_m, g1, g2) => {
         const inner = (g1 || g2 || '').trim();
         if (!inner) return '';
@@ -340,7 +340,13 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
         else comments.push(inner);
         return '';
       });
-      t = t.replace(/\s{2,}/g, ' ').trim();
+      const trailRe = /\s+(?:-+\s*)?((?:ao\s+vivo(?:\s+em\s+[^-()\[\]]+)?|ac[uú]stico|unplugged|desplugado|pot[\s-]+pourri|medley|extended(?:\s+mix)?|radio\s+edit|club\s+mix|instrumental|acapella|acappella|vers[aã]o\s+[^-()\[\]]+|[\w\s]+?\s+(?:remix|rmx|bootleg|mashup|vip|edit|rework|flip)))$/i;
+      const mTrail = t.match(trailRe);
+      if (mTrail && mTrail.index !== undefined && mTrail.index > 0) {
+        remixers.push(mTrail[1].trim());
+        t = t.slice(0, mTrail.index).trim();
+      }
+      t = t.replace(/\s{2,}/g, ' ').replace(/[\s\-_]+$/, '').trim();
       return {
         ...prev,
         [key]: {
