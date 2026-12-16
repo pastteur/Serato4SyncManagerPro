@@ -3011,6 +3011,15 @@ mod commands {
     }
 
     #[tauri::command]
+    pub async fn get_crate_review_marks(app: AppHandle) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            run_py_json_with_timeout(&app, "crate_review.py", &["--get-marks".into()], 60)
+        })
+        .await
+        .map_err(|e| format!("Falha ao consultar faixas validadas: {}", e))?
+    }
+
+    #[tauri::command]
     pub async fn set_crate_review_marks(
         app: AppHandle,
         paths: Vec<String>,
@@ -5189,6 +5198,7 @@ pub fn run() {
             commands::inspect_crate_review,
             commands::apply_crate_review,
             commands::set_crate_review_marks,
+            commands::get_crate_review_marks,
             commands::export_html_report,
             commands::export_crate_m3u,
             commands::import_m3u_crate,

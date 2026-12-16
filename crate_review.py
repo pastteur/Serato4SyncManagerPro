@@ -519,6 +519,19 @@ def set_review_marks(paths: List[str], reviewed: bool = True) -> Dict[str, Any]:
     return {"sucesso": True, "atualizadas": len(rows), "reviewed": reviewed}
 
 
+def get_review_marks() -> Dict[str, Any]:
+    conn = _open_review_db()
+    if conn is None:
+        return {"sucesso": True, "reviewed_paths": []}
+    try:
+        cur = conn.execute("SELECT path_norm FROM review_state WHERE reviewed = 1;")
+        paths = [r[0] for r in cur.fetchall()]
+        conn.close()
+        return {"sucesso": True, "reviewed_paths": paths}
+    except Exception:
+        return {"sucesso": True, "reviewed_paths": []}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Serato 5 Sync Manager Pro - Revisão em Blocos")
     parser.add_argument("--inspect-json", type=str, default="", help="JSON com lista de caminhos para inspecionar")
@@ -528,6 +541,7 @@ def main():
     parser.add_argument("--sync-mode", type=str, default="both", choices=["both", "id3", "file"])
     parser.add_argument("--mark-json", type=str, default="", help="JSON com caminhos para marcar/desmarcar revisão")
     parser.add_argument("--reviewed", type=int, default=1, help="1 para revisada, 0 para pendente")
+    parser.add_argument("--get-marks", action="store_true", help="Lista caminhos já validados")
     args = parser.parse_args()
 
     if args.inspect_json:
@@ -539,6 +553,11 @@ def main():
     if args.apply_json:
         items = json.loads(Path(args.apply_json).read_text(encoding="utf-8"))
         res = apply_crate_review_batch(items, serato_dir=args.serato or None, sync_mode=args.sync_mode)
+        print(json.dumps(res, ensure_ascii=False))
+        sys.exit(0)
+
+    if args.get_marks:
+        res = get_review_marks()
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(0)
 

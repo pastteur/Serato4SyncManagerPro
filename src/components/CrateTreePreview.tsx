@@ -82,6 +82,8 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
   const [reviewApplying, setReviewApplying] = useState<boolean>(false);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'divergent' | 'unreviewed' | 'reviewed'>('all');
   const [syncMode, setSyncMode] = useState<'both' | 'id3' | 'file'>('both');
+  const [validatedPaths, setValidatedPaths] = useState<Set<string>>(new Set());
+  const [hideValidatedInStandard, setHideValidatedInStandard] = useState<boolean>(true);
   const [reviewRows, setReviewRows] = useState<Record<string, {
     caminho_abs: string;
     arquivo: string;
@@ -208,6 +210,21 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     return list;
   }, [activeMasterName, groupedCrates]);
 
+  useEffect(() => {
+    (async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const raw = await invoke<string>('get_crate_review_marks');
+        const res = JSON.parse(raw);
+        if (res.sucesso && Array.isArray(res.reviewed_paths)) {
+          setValidatedPaths(new Set(res.reviewed_paths));
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
+  }, [summary]);
+
   const displayedTracks = useMemo(() => {
     const term = trackSearch.trim().toLowerCase();
     let base: (CrateTrack | EnrichedCrateTrack)[] = [];
@@ -220,6 +237,10 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
       base = activeCrate.faixas || [];
     }
 
+    if (!reviewMode && hideValidatedInStandard && validatedPaths.size > 0) {
+      base = base.filter(t => !validatedPaths.has(t.caminho_abs || t.caminho_rel));
+    }
+
     if (!term) return base;
     return base.filter(t => {
       const enriched = t as EnrichedCrateTrack;
@@ -229,7 +250,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
         (t.formato && t.formato.toLowerCase().includes(term))
       );
     });
-  }, [isAllSelected, isMasterSelected, allTracksAcrossCrates, masterTracks, activeCrate, trackSearch]);
+  }, [isAllSelected, isMasterSelected, allTracksAcrossCrates, masterTracks, activeCrate, trackSearch, reviewMode, hideValidatedInStandard, validatedPaths]);
 
   // Paginação instantânea: nunca renderiza >100 nós <tr> no DOM de uma vez
   const totalPages = Math.max(1, Math.ceil(displayedTracks.length / PAGE_SIZE));
@@ -344,6 +365,16 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
           });
           return next;
         });
+        setValidatedPaths(prev => {
+          const next = new Set(prev);
+          (res.resultados || []).forEach((r: any) => {
+            if (r.sucesso) {
+              if (r.caminho_antigo) next.delete(r.caminho_antigo);
+              next.add(r.caminho_novo || r.caminho_antigo);
+            }
+          });
+          return next;
+        });
         if (onRefreshCrates) onRefreshCrates();
       } else if (onAddLog) {
         onAddLog(`❌ Revisão em blocos: ${res.erro || 'Falha ao aplicar'}`);
@@ -356,6 +387,12 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
   };
 
   const toggleReviewMark = async (key: string, reviewed: boolean) => {
+    setValidatedPaths(prev => {
+      const next = new Set(prev);
+      if (reviewed) next.add(key);
+      else next.delete(key);
+      return next;
+    });
     setReviewRows(prev => {
       const cur = prev[key];
       return cur ? { ...prev, [key]: { ...cur, reviewed } } : prev;
@@ -363,6 +400,9 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke<string>('set_crate_review_marks', { paths: [key], reviewed });
+      if (onAddLog) {
+        onAddLog(reviewed ? `🔒 Faixa validada e ocultada do modo padrão.` : `🔓 Validação removida; faixa liberada para edição.`);
+      }
     } catch {
       /* ignore */
     }
@@ -949,6 +989,22 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
+              {!reviewMode && validatedPaths.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHideValidatedInStandard(v => !v)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                    hideValidatedInStandard
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                  }`}
+                  title="Alternar exibição de faixas já validadas no modo padrão"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{hideValidatedInStandard ? `Ocultando ${validatedPaths.size} validadas` : 'Mostrando validadas'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setReviewMode(v => !v)}
@@ -1230,16 +1286,16 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                                       ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                                       : 'bg-white/5 text-slate-300 border-white/15 hover:border-emerald-400/50'
                                   }`}
-                                  title="Marcar/desmarcar como revisada"
+                                  title={row.reviewed ? 'Desbloquear faixa para edição' : 'Confirmar validação (trava e oculta no modo padrão)'}
                                 >
-                                  {row.reviewed ? 'Revisada' : 'Marcar OK'}
+                                  {row.reviewed ? '🔓 Desbloquear' : '✅ Validar'}
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={reviewApplying}
+                                  disabled={reviewApplying || row.reviewed}
                                   onClick={() => applyReviewItems([row])}
                                   className="px-2.5 py-0.5 rounded text-[10px] font-bold bg-serato-cyan text-black hover:brightness-110 disabled:opacity-40 cursor-pointer flex items-center gap-1"
-                                  title="Gravar alterações desta faixa (Enter)"
+                                  title={row.reviewed ? 'Faixa validada (desbloqueie para editar)' : 'Gravar alterações desta faixa (Enter)'}
                                 >
                                   <Save className="w-3 h-3" />
                                   <span>Salvar</span>
@@ -1250,7 +1306,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                         </div>
 
                         {row && (
-                          <>
+                          <div className={row.reviewed ? 'opacity-50 pointer-events-none select-none' : ''}>
                             <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-end">
                               <div className="sm:col-span-3">
                                 <div className="flex items-center justify-between text-[9px] font-mono uppercase text-cyan-300 mb-0.5">
@@ -1339,7 +1395,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                                 ID3 atual: <span className="text-slate-400">{row.id3_artist || '—'} / {row.id3_title || '—'}</span>
                               </span>
                             </div>
-                          </>
+                          </div>
                         )}
                       </div>
                     );
@@ -1416,6 +1472,25 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                                 <Eye className="w-3.5 h-3.5" />
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const k = track.caminho_abs || track.caminho_rel;
+                                toggleReviewMark(k, !validatedPaths.has(k));
+                              }}
+                              className={`p-1 rounded transition cursor-pointer ${
+                                validatedPaths.has(track.caminho_abs || track.caminho_rel)
+                                  ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
+                                  : 'hover:bg-slate-700 text-slate-400 hover:text-emerald-400'
+                              }`}
+                              title={
+                                validatedPaths.has(track.caminho_abs || track.caminho_rel)
+                                  ? 'Desbloquear validação desta faixa'
+                                  : 'Confirmar validação (trava alterações e oculta do modo padrão)'
+                              }
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </td>
                       </tr>
