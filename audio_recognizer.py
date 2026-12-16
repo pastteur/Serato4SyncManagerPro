@@ -312,15 +312,27 @@ def _recognize_online_metadata(filepath: Path) -> List[Dict[str, Any]]:
     return candidates
 
 
+def _resolve_unicode_path(filepath_str: str) -> Optional[Path]:
+    raw = os.path.expanduser(filepath_str)
+    for variant in (raw, unicodedata.normalize("NFC", raw), unicodedata.normalize("NFD", raw)):
+        cand = Path(variant)
+        if cand.is_file():
+            return cand
+    return None
+
+
 def recognize_track(
     filepath_str: str,
     acoustid_key: str = "",
     start_sec: float = -1.0,
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
-    p = Path(os.path.expanduser(filepath_str))
-    if not p.is_file():
-        return {"sucesso": False, "erro": f"Arquivo não encontrado: {filepath_str}"}
+    p = _resolve_unicode_path(filepath_str)
+    if p is None:
+        return {
+            "sucesso": False,
+            "erro": f"Arquivo não encontrado no disco (pode ter sido renomeado/movido; sincronize ou limpe as crates): {filepath_str}",
+        }
 
     p_norm = unicodedata.normalize("NFC", str(p))
     mtime_ns, sz = _file_sig(p)
@@ -391,7 +403,7 @@ def main():
 
     res = recognize_track(args.recognize, acoustid_key=args.acoustid_key, start_sec=args.start_sec, force_refresh=args.force)
     print(json.dumps(res, ensure_ascii=False))
-    sys.exit(0 if res.get("sucesso") else 1)
+    sys.exit(0)
 
 
 if __name__ == "__main__":

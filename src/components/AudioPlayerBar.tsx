@@ -78,7 +78,14 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({ track, onClose, 
       audioRef.current.play().then(() => {
         setIsPlaying(true);
       }).catch(err => {
-        if (onAddLog) onAddLog(`⚠️ Não foi possível iniciar reprodução de áudio: ${err}`);
+        if (onAddLog) {
+          const msg = String(err || '');
+          if (msg.includes('NotSupportedError')) {
+            onAddLog(`⚠️ Faixa indisponível para reprodução (${track.nome}) — arquivo ausente/renomeado no disco ou formato não suportado. Sincronize as crates.`);
+          } else {
+            onAddLog(`⚠️ Não foi possível iniciar reprodução de áudio: ${err}`);
+          }
+        }
         setIsPlaying(false);
       });
     };
