@@ -3020,6 +3020,33 @@ mod commands {
     }
 
     #[tauri::command]
+    pub async fn recognize_audio_track(
+        app: AppHandle,
+        filepath: String,
+        acoustid_key: String,
+        start_sec: Option<f64>,
+        force: Option<bool>,
+    ) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut args = vec!["--recognize".into(), filepath];
+            if !acoustid_key.trim().is_empty() {
+                args.push("--acoustid-key".into());
+                args.push(acoustid_key);
+            }
+            if let Some(s) = start_sec {
+                args.push("--start-sec".into());
+                args.push(s.to_string());
+            }
+            if force.unwrap_or(false) {
+                args.push("--force".into());
+            }
+            run_py_json_with_timeout(&app, "audio_recognizer.py", &args, 45)
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de reconhecimento de áudio: {}", e))?
+    }
+
+    #[tauri::command]
     pub async fn set_crate_review_marks(
         app: AppHandle,
         paths: Vec<String>,
@@ -5199,6 +5226,7 @@ pub fn run() {
             commands::apply_crate_review,
             commands::set_crate_review_marks,
             commands::get_crate_review_marks,
+            commands::recognize_audio_track,
             commands::export_html_report,
             commands::export_crate_m3u,
             commands::import_m3u_crate,

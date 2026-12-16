@@ -293,6 +293,30 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     }
   }, [reviewMode, safePage, selectedCrateKey, paginatedTracks.length]);
 
+  useEffect(() => {
+    const onApplyFromRecognizer = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!detail?.caminho) return;
+      setReviewMode(true);
+      setReviewRows(prev => {
+        const cur = prev[detail.caminho];
+        if (!cur) return prev;
+        if (cur.reviewed) return prev;
+        return {
+          ...prev,
+          [detail.caminho]: {
+            ...cur,
+            artist: detail.artist || cur.artist,
+            title: detail.title || cur.title,
+            dirty: true,
+          },
+        };
+      });
+    };
+    window.addEventListener('recognizer-apply-to-blocks', onApplyFromRecognizer);
+    return () => window.removeEventListener('recognizer-apply-to-blocks', onApplyFromRecognizer);
+  }, []);
+
   const updateReviewField = (key: string, patch: Partial<{ artist: string; title: string; remixer: string; comment: string; genre: string }>) => {
     setReviewRows(prev => {
       const cur = prev[key];

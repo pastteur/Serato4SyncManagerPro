@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Play, Pause, Volume2, VolumeX, X, Disc, FastForward, Rewind } from 'lucide-react';
+import { Play, Pause, Volume2, VolumeX, X, Disc, FastForward, Rewind, Radio } from 'lucide-react';
 import { shouldIgnorePlayerShortcut } from '../utils/playerShortcuts';
 
 export interface PlayingTrackInfo {
@@ -15,9 +15,10 @@ interface AudioPlayerBarProps {
   track: PlayingTrackInfo | null;
   onClose: () => void;
   onAddLog?: (msg: string) => void;
+  onOpenRecognizer?: () => void;
 }
 
-export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({ track, onClose, onAddLog }) => {
+export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({ track, onClose, onAddLog, onOpenRecognizer }) => {
   const isTauri = typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -349,6 +350,19 @@ export const AudioPlayerBar: React.FC<AudioPlayerBarProps> = ({ track, onClose, 
             title={`Volume: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
           />
         </div>
+
+        {/* Botão Identificador (Shazam-Like) */}
+        {onOpenRecognizer && (
+          <button
+            type="button"
+            onClick={onOpenRecognizer}
+            className="px-2.5 py-1 rounded-lg bg-serato-cyan/15 hover:bg-serato-cyan/25 text-serato-cyan border border-serato-cyan/35 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shrink-0"
+            title="Abrir janela suspensa de identificação de música"
+          >
+            <Radio className="w-3.5 h-3.5" />
+            <span>Identificar</span>
+          </button>
+        )}
 
         {/* Fechar Player */}
         <button

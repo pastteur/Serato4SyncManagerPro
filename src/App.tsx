@@ -21,6 +21,7 @@ import { PioneerExportModal } from './components/PioneerExportModal';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { OrphanScannerPanel } from './components/OrphanScannerPanel';
 import { AudioPlayerBar, PlayingTrackInfo } from './components/AudioPlayerBar';
+import { FloatingRecognizerModal } from './components/FloatingRecognizerModal';
 import { LogEntry, SyncSummary } from './types';
 import { Terminal, Copy, FolderTree, BookOpen, Sparkles, Shield, Music, History, Activity, Target, Loader2, X, Library, Sun, Moon, Zap, BarChart3, Layers, HardDrive, FolderGit2, FileAudio } from 'lucide-react';
 
@@ -102,6 +103,7 @@ export const App: React.FC = () => {
   const [syncFeedback, setSyncFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [fsNotification, setFsNotification] = useState<{ count: number; extensions: string[] } | null>(null);
   const [activePlayingTrack, setActivePlayingTrack] = useState<PlayingTrackInfo | null>(null);
+  const [recognizerOpen, setRecognizerOpen] = useState<boolean>(false);
 
   // Monitoramento FSEvents em tempo real da pasta de músicas
   useEffect(() => {
@@ -1181,6 +1183,15 @@ export const App: React.FC = () => {
       <AudioPlayerBar
         track={activePlayingTrack}
         onClose={() => setActivePlayingTrack(null)}
+        onAddLog={addLog}
+        onOpenRecognizer={() => setRecognizerOpen(v => !v)}
+      />
+
+      {/* Janela Suspensa Persistente de Identificação de Música (Shazam-Like) */}
+      <FloatingRecognizerModal
+        isOpen={recognizerOpen}
+        onClose={() => setRecognizerOpen(false)}
+        track={activePlayingTrack}
         onAddLog={addLog}
       />
 
