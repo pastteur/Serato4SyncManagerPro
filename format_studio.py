@@ -127,11 +127,11 @@ def _upsert_format_cache_batch(conn: Optional[sqlite3.Connection], rows: List[tu
             ON CONFLICT(path_norm) DO UPDATE SET
                 mtime_ns=excluded.mtime_ns,
                 file_size=excluded.file_size,
-                bitrate_kbps=excluded.bitrate_kbps,
-                sample_rate=excluded.sample_rate,
-                duracao_seg=excluded.duracao_seg,
-                bpm=excluded.bpm,
-                camelot=excluded.camelot,
+                bitrate_kbps=CASE WHEN excluded.bitrate_kbps > 0 THEN excluded.bitrate_kbps ELSE format_cache.bitrate_kbps END,
+                sample_rate=CASE WHEN excluded.sample_rate > 0 THEN excluded.sample_rate ELSE format_cache.sample_rate END,
+                duracao_seg=CASE WHEN excluded.duracao_seg > 0 THEN excluded.duracao_seg ELSE format_cache.duracao_seg END,
+                bpm=COALESCE(excluded.bpm, format_cache.bpm),
+                camelot=CASE WHEN excluded.camelot != '' THEN excluded.camelot ELSE format_cache.camelot END,
                 is_vbr=COALESCE(excluded.is_vbr, format_cache.is_vbr),
                 vbr_mode=CASE WHEN excluded.vbr_mode != '' THEN excluded.vbr_mode ELSE format_cache.vbr_mode END,
                 lufs=COALESCE(excluded.lufs, format_cache.lufs),
@@ -424,7 +424,7 @@ def scan_library_extensions(mp3_folder: str, serato_dir: Optional[str] = None) -
         p_norm = unicodedata.normalize("NFC", str(p))
         mtime_ns, sz = _file_sig(p)
         hit = cache_map.get(p_norm)
-        if hit is not None and hit[1] == mtime_ns and hit[2] == sz:
+        if hit is not None and hit[1] == mtime_ns and hit[2] == sz and int(hit[3] or 0) > 0:
             faixas.append(_build_track_item_from_fields(
                 p, root_resolved, crate_usage, sz,
                 bitrate_kbps=int(hit[3] or 0),
@@ -439,7 +439,7 @@ def scan_library_extensions(mp3_folder: str, serato_dir: Optional[str] = None) -
                 fake_320_motivo=hit[13] or "",
             ))
         else:
-            to_inspect.append((p, p_norm, mtime_ns, sz))
+            to_inspect.append((p, p_norm, mtime_ns, sz, hit))
 
     if to_inspect:
         pending_rows: List[tuple] = []
@@ -454,7 +454,16 @@ def scan_library_extensions(mp3_folder: str, serato_dir: Optional[str] = None) -
         else:
             inspected = [_inspect_single_file(it[0], root_resolved, crate_usage) for it in to_inspect]
 
-        for (_, p_norm, mtime_ns, sz), item in zip(to_inspect, inspected):
+        for (_, p_norm, mtime_ns, sz, hit), item in zip(to_inspect, inspected):
+            if hit is not None and hit[1] == mtime_ns and hit[2] == sz:
+                if hit[8] is not None:
+                    item["is_vbr"] = bool(hit[8])
+                if hit[10] is not None:
+                    item["lufs"] = float(hit[10])
+                    item["true_peak"] = float(hit[11] or 0.0)
+                if hit[12] is not None:
+                    item["fake_320"] = bool(hit[12])
+                    item["fake_320_motivo"] = hit[13] or ""
             faixas.append(item)
             pending_rows.append((
                 p_norm, mtime_ns, sz,
