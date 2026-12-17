@@ -27,6 +27,7 @@ import subprocess
 import unicodedata
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -393,17 +394,44 @@ def recognize_track(
     return res
 
 
+def recognize_batch(paths: List[str], acoustid_key: str = "") -> Dict[str, Any]:
+    """Reconhece um lote de faixas em paralelo (máx 4 workers para respeitar APIs)."""
+    resultados: List[Dict[str, Any]] = []
+    if not paths:
+        return {"sucesso": True, "total": 0, "resultados": []}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        resultados = list(pool.map(
+            lambda p: recognize_track(p, acoustid_key=acoustid_key, force_refresh=False),
+            paths,
+        ))
+    return {
+        "sucesso": True,
+        "total": len(resultados),
+        "resultados": resultados,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Serato 5 Sync Manager Pro - Reconhecimento de Áudio")
-    parser.add_argument("--recognize", type=str, required=True, help="Caminho do arquivo de áudio")
+    parser.add_argument("--recognize", type=str, default="", help="Caminho do arquivo de áudio")
+    parser.add_argument("--recognize-batch-json", type=str, default="", help="JSON com lista de caminhos")
     parser.add_argument("--acoustid-key", type=str, default="", help="Chave API AcoustID opcional")
     parser.add_argument("--start-sec", type=float, default=-1.0, help="Posição inicial da amostra (s)")
     parser.add_argument("--force", action="store_true", help="Ignora cache")
     args = parser.parse_args()
 
-    res = recognize_track(args.recognize, acoustid_key=args.acoustid_key, start_sec=args.start_sec, force_refresh=args.force)
-    print(json.dumps(res, ensure_ascii=False))
-    sys.exit(0)
+    if args.recognize_batch_json:
+        paths = json.loads(Path(args.recognize_batch_json).read_text(encoding="utf-8"))
+        res = recognize_batch(paths, acoustid_key=args.acoustid_key)
+        print(json.dumps(res, ensure_ascii=False))
+        sys.exit(0)
+
+    if args.recognize:
+        res = recognize_track(args.recognize, acoustid_key=args.acoustid_key, start_sec=args.start_sec, force_refresh=args.force)
+        print(json.dumps(res, ensure_ascii=False))
+        sys.exit(0)
+
+    parser.print_help()
 
 
 if __name__ == "__main__":

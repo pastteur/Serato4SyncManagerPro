@@ -387,6 +387,7 @@ def apply_crate_review_batch(
     serato_dir: Optional[str] = None,
     sync_mode: str = "both",
     mark_reviewed: bool = True,
+    append_crate_suffix: bool = False,
 ) -> Dict[str, Any]:
     """
     Aplica edições dos bloquinhos:
@@ -418,6 +419,10 @@ def apply_crate_review_batch(
         base_name = f"{artist} - {full_title}" if artist and full_title else (full_title or artist or src.stem)
         if comment:
             base_name = f"{base_name} [{comment}]"
+        if append_crate_suffix and genre:
+            clean_crate = _BAD_FS_RE.sub("", genre.split(">")[0].strip())
+            if clean_crate and not base_name.lower().endswith(f" - {clean_crate.lower()}"):
+                base_name = f"{base_name} - {clean_crate}"
         base_name = re.sub(r"\s{2,}", " ", base_name).strip(" .")
         new_filename = f"{base_name}{src.suffix.lower()}"
 
@@ -555,6 +560,7 @@ def main():
     parser.add_argument("--apply-json", type=str, default="", help="JSON com edições de blocos para aplicar")
     parser.add_argument("--serato", type=str, default="", help="Pasta _Serato_")
     parser.add_argument("--sync-mode", type=str, default="both", choices=["both", "id3", "file"])
+    parser.add_argument("--append-crate-suffix", action="store_true", help="Inclui ' - <Crate>' ao final do nome do arquivo")
     parser.add_argument("--mark-json", type=str, default="", help="JSON com caminhos para marcar/desmarcar revisão")
     parser.add_argument("--reviewed", type=int, default=1, help="1 para revisada, 0 para pendente")
     parser.add_argument("--get-marks", action="store_true", help="Lista caminhos já validados")
@@ -568,7 +574,12 @@ def main():
 
     if args.apply_json:
         items = json.loads(Path(args.apply_json).read_text(encoding="utf-8"))
-        res = apply_crate_review_batch(items, serato_dir=args.serato or None, sync_mode=args.sync_mode)
+        res = apply_crate_review_batch(
+            items,
+            serato_dir=args.serato or None,
+            sync_mode=args.sync_mode,
+            append_crate_suffix=args.append_crate_suffix,
+        )
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(0)
 

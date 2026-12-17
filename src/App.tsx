@@ -270,7 +270,7 @@ export const App: React.FC = () => {
     }
   }, [mp3Path, seratoPath, addLog]);
 
-  const loadCratesLibrary = useCallback(async (targetSeratoPath?: string, targetMp3Path?: string) => {
+  const loadCratesLibrary = useCallback(async (targetSeratoPath?: string, targetMp3Path?: string, forceDisk = false) => {
     if (!isTauri) return;
     const sp = (targetSeratoPath ?? seratoPath ?? '').trim();
     const mp = (targetMp3Path ?? mp3Path ?? '').trim();
@@ -281,18 +281,20 @@ export const App: React.FC = () => {
 
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      // 1. Tenta carregar o último resumo completo persistido validado para esta biblioteca
-      const savedJson = await invoke<string | null>('load_saved_summary', {
-        logsDir: null,
-        seratoPath: sp,
-        mp3Path: mp || null
-      });
-      if (savedJson) {
-        const parsed = JSON.parse(savedJson);
-        if (parsed && parsed.crates_arvore && Object.keys(parsed.crates_arvore).length > 0) {
-          setSummary(parsed);
-          addLog(`📂 ${Object.keys(parsed.crates_arvore).length} crates carregadas a partir do resumo validado desta biblioteca.`);
-          return;
+      // 1. Tenta carregar o último resumo completo persistido validado para esta biblioteca (exceto quando forceDisk=true)
+      if (!forceDisk) {
+        const savedJson = await invoke<string | null>('load_saved_summary', {
+          logsDir: null,
+          seratoPath: sp,
+          mp3Path: mp || null
+        });
+        if (savedJson) {
+          const parsed = JSON.parse(savedJson);
+          if (parsed && parsed.crates_arvore && Object.keys(parsed.crates_arvore).length > 0) {
+            setSummary(parsed);
+            addLog(`📂 ${Object.keys(parsed.crates_arvore).length} crates carregadas a partir do resumo validado desta biblioteca.`);
+            return;
+          }
         }
       }
 
@@ -343,6 +345,43 @@ export const App: React.FC = () => {
           .catch(() => {});
       });
     }
+  }, []);
+
+  const handleTracksRenamed = useCallback((renames: Array<{ oldPath: string; newPath: string; newName: string }>) => {
+    if (!renames.length) return;
+    const map = new Map(renames.map(r => [r.oldPath, r]));
+    setSummary(prev => {
+      if (!prev || !prev.crates_arvore) return prev;
+      const nextArvore: typeof prev.crates_arvore = {};
+      Object.entries(prev.crates_arvore).forEach(([k, crate]) => {
+        nextArvore[k] = {
+          ...crate,
+          faixas: (crate.faixas || []).map(f => {
+            const hit = map.get(f.caminho_abs || '') || map.get(f.caminho_rel || '');
+            if (!hit) return f;
+            let newRel = f.caminho_rel;
+            if (f.caminho_abs && f.caminho_rel && f.caminho_abs.endsWith(f.caminho_rel)) {
+              const prefix = f.caminho_abs.slice(0, f.caminho_abs.length - f.caminho_rel.length);
+              if (hit.newPath.startsWith(prefix)) {
+                newRel = hit.newPath.slice(prefix.length);
+              }
+            }
+            return {
+              ...f,
+              nome: hit.newName,
+              caminho_abs: hit.newPath,
+              caminho_rel: newRel,
+            };
+          }),
+        };
+      });
+      return { ...prev, crates_arvore: nextArvore };
+    });
+    setActivePlayingTrack(prev => {
+      if (!prev) return prev;
+      const hit = map.get(prev.caminho);
+      return hit ? { ...prev, caminho: hit.newPath, nome: hit.newName } : prev;
+    });
   }, []);
 
   // Ao trocar de biblioteca (MP3 ou Serato), invalida plano anterior e carrega crates da biblioteca atual
@@ -1026,7 +1065,8 @@ export const App: React.FC = () => {
                   onOpenFileInFinder={handleOpenFileInFinder}
                   onPlayTrack={(track) => setActivePlayingTrack(track)}
                   onAddLog={addLog}
-                  onRefreshCrates={() => loadCratesLibrary()}
+                  onTracksRenamed={handleTracksRenamed}
+                  onRefreshCrates={() => loadCratesLibrary(seratoPath, mp3Path, true)}
                 />
               </div>
 

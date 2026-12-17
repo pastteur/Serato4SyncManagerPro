@@ -16,6 +16,7 @@ interface CrateTreePreviewProps {
   seratoPath?: string;
   onAddLog?: (message: string) => void;
   onRefreshCrates?: () => void;
+  onTracksRenamed?: (renames: Array<{ oldPath: string; newPath: string; newName: string }>) => void;
 }
 
 export interface EnrichedCrateTrack extends CrateTrack {
@@ -33,7 +34,8 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
   onPlayTrack,
   seratoPath,
   onAddLog,
-  onRefreshCrates
+  onRefreshCrates,
+  onTracksRenamed
 }) => {
   // '__ALL__' | '__MASTER__:<master>' | '<nome_crate>'
   const [selectedCrateKey, setSelectedCrateKey] = useState<string>('__ALL__');
@@ -82,6 +84,14 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
   const [reviewApplying, setReviewApplying] = useState<boolean>(false);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'divergent' | 'unreviewed' | 'reviewed'>('all');
   const [syncMode, setSyncMode] = useState<'both' | 'id3' | 'file'>('both');
+  const [appendCrateSuffix, setAppendCrateSuffix] = useState<boolean>(true);
+  const [batchRecognizing, setBatchRecognizing] = useState<boolean>(false);
+  const [onlineSuggestions, setOnlineSuggestions] = useState<Record<string, {
+    artista: string;
+    titulo: string;
+    confianca: number;
+    fonte: string;
+  }>>({});
   const [validatedPaths, setValidatedPaths] = useState<Set<string>>(new Set());
   const [hideValidatedInStandard, setHideValidatedInStandard] = useState<boolean>(true);
   const [reviewRows, setReviewRows] = useState<Record<string, {
@@ -369,12 +379,23 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
         itemsJson: JSON.stringify(itemsToApply),
         seratoPath: seratoPath || '',
         syncMode,
+        appendCrateSuffix,
       });
       const res = JSON.parse(raw);
       if (res.sucesso) {
         if (onAddLog) {
           onAddLog(`✅ Revisão em blocos aplicada: ${res.aplicadas} faixa(s) gravada(s), ${res.crates_atualizadas} crate(s) atualizada(s), ${res.erros} erro(s).`);
         }
+        const renames: Array<{ oldPath: string; newPath: string; newName: string }> = [];
+        (res.resultados || []).forEach((r: any) => {
+          if (r.sucesso && r.caminho_antigo && r.caminho_novo && r.caminho_antigo !== r.caminho_novo) {
+            renames.push({
+              oldPath: r.caminho_antigo,
+              newPath: r.caminho_novo,
+              newName: r.arquivo_novo || r.caminho_novo.split('/').pop() || '',
+            });
+          }
+        });
         setReviewRows(prev => {
           const next = { ...prev };
           (res.resultados || []).forEach((r: any) => {
@@ -405,6 +426,9 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
           });
           return next;
         });
+        if (renames.length > 0 && onTracksRenamed) {
+          onTracksRenamed(renames);
+        }
         if (onRefreshCrates) onRefreshCrates();
       } else if (onAddLog) {
         onAddLog(`❌ Revisão em blocos: ${res.erro || 'Falha ao aplicar'}`);
@@ -435,6 +459,122 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
       }
     } catch {
       /* ignore */
+    }
+  };
+
+  const validateAllGreenOnPage = async () => {
+    const greenKeys = paginatedTracks
+      .map(t => t.caminho_abs || t.caminho_rel)
+      .filter(k => {
+        const r = reviewRows[k];
+        return r && r.consistency === 'ok' && !r.reviewed;
+      });
+    if (greenKeys.length === 0) {
+      if (onAddLog) onAddLog('ℹ️ Nenhuma faixa verde (100% coerente) pendente nesta página.');
+      return;
+    }
+    setValidatedPaths(prev => {
+      const next = new Set(prev);
+      greenKeys.forEach(k => next.add(k));
+      return next;
+    });
+    setReviewRows(prev => {
+      const next = { ...prev };
+      greenKeys.forEach(k => {
+        if (next[k]) next[k] = { ...next[k], reviewed: true };
+      });
+      return next;
+    });
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke<string>('set_crate_review_marks', { paths: greenKeys, reviewed: true });
+      if (onAddLog) onAddLog(`✅ ${greenKeys.length} faixa(s) verdes validadas, travadas e ocultadas do modo padrão.`);
+    } catch (e) {
+      if (onAddLog) onAddLog(`❌ Falha ao validar verdes: ${e}`);
+    }
+  };
+
+  const applyBatchPattern = (pattern: 'swap' | 'file_to_id3' | 'id3_to_file') => {
+    const unreviewedKeys = paginatedTracks
+      .map(t => t.caminho_abs || t.caminho_rel)
+      .filter(k => {
+        const r = reviewRows[k];
+        return r && !r.reviewed;
+      });
+    if (unreviewedKeys.length === 0) return;
+
+    setReviewRows(prev => {
+      const next = { ...prev };
+      unreviewedKeys.forEach(k => {
+        const cur = next[k];
+        if (!cur) return;
+        if (pattern === 'swap') {
+          next[k] = { ...cur, artist: cur.title, title: cur.artist, dirty: true };
+        } else if (pattern === 'file_to_id3') {
+          next[k] = {
+            ...cur,
+            artist: (cur as any).fn_artist || cur.artist,
+            title: (cur as any).fn_title || cur.title,
+            dirty: true,
+          };
+        } else if (pattern === 'id3_to_file') {
+          next[k] = {
+            ...cur,
+            artist: cur.id3_artist || cur.artist,
+            title: cur.id3_title || cur.title,
+            dirty: true,
+          };
+        }
+      });
+      return next;
+    });
+    if (onAddLog) {
+      onAddLog(`✨ Padrão aplicado na prévia de ${unreviewedKeys.length} faixa(s) — confira e clique em "Aplicar Lote".`);
+    }
+  };
+
+  const runBatchOnlineCheck = async () => {
+    const unreviewedKeys = paginatedTracks
+      .map(t => t.caminho_abs || t.caminho_rel)
+      .filter(k => {
+        const r = reviewRows[k];
+        return r && !r.reviewed;
+      });
+    if (unreviewedKeys.length === 0) {
+      if (onAddLog) onAddLog('ℹ️ Nenhuma faixa pendente nesta página para conferir online.');
+      return;
+    }
+    setBatchRecognizing(true);
+    if (onAddLog) onAddLog(`🤖 Conferindo ${unreviewedKeys.length} faixa(s) online em paralelo...`);
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const acoustidKey = (() => { try { return localStorage.getItem('serato_acoustid_key') || ''; } catch { return ''; } })();
+      const raw = await invoke<string>('recognize_audio_batch', { paths: unreviewedKeys, acoustidKey });
+      const res = JSON.parse(raw);
+      if (res.sucesso && Array.isArray(res.resultados)) {
+        const nextSug: Record<string, { artista: string; titulo: string; confianca: number; fonte: string }> = { ...onlineSuggestions };
+        let high = 0;
+        res.resultados.forEach((item: any) => {
+          const top = (item.candidatos || [])[0];
+          if (item.caminho_abs && top) {
+            nextSug[item.caminho_abs] = {
+              artista: top.artista,
+              titulo: top.titulo,
+              confianca: Number(top.confianca || 0),
+              fonte: top.fonte || 'Online',
+            };
+            if (Number(top.confianca || 0) >= 85) high += 1;
+          }
+        });
+        setOnlineSuggestions(nextSug);
+        if (onAddLog) {
+          onAddLog(`🤖 Conferência online concluída: ${Object.keys(nextSug).length} sugestão(ões) (${high} com alta confiança ≥85%).`);
+        }
+      }
+    } catch (e) {
+      if (onAddLog) onAddLog(`❌ Conferência online em lote: ${e}`);
+    } finally {
+      setBatchRecognizing(false);
     }
   };
 
@@ -1167,50 +1307,103 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
             )}
           </div>
 
-          {/* Barra do Modo Revisão em Blocos */}
+          {/* Barra do Modo Revisão em Blocos + Aceleradores */}
           {reviewMode && (
-            <div className="px-3.5 py-2 bg-amber-950/20 border-b border-amber-500/30 flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="font-bold text-amber-300 mr-1">Filtro:</span>
-                {([
-                  ['all', 'Todas'],
-                  ['divergent', 'Divergentes / Incompletas'],
-                  ['unreviewed', 'Não Revisadas'],
-                  ['reviewed', '✅ Revisadas'],
-                ] as const).map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => setReviewFilter(k)}
-                    className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer ${
-                      reviewFilter === k
-                        ? 'bg-amber-500 text-black border-amber-400'
-                        : 'bg-black/30 text-slate-300 border-white/10 hover:border-white/30'
-                    }`}
+            <div className="px-3.5 py-2 bg-amber-950/20 border-b border-amber-500/30 space-y-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-bold text-amber-300 mr-1">Filtro:</span>
+                  {([
+                    ['all', 'Todas'],
+                    ['divergent', 'Divergentes / Incompletas'],
+                    ['unreviewed', 'Não Revisadas'],
+                    ['reviewed', '✅ Revisadas'],
+                  ] as const).map(([k, label]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setReviewFilter(k)}
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer ${
+                        reviewFilter === k
+                          ? 'bg-amber-500 text-black border-amber-400'
+                          : 'bg-black/30 text-slate-300 border-white/10 hover:border-white/30'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <label className="flex items-center gap-1 text-[10px] text-pink-200 cursor-pointer" title="Mantém ' - <Crate>' ao final do nome do arquivo salvo">
+                    <input
+                      type="checkbox"
+                      checked={appendCrateSuffix}
+                      onChange={(e) => setAppendCrateSuffix(e.target.checked)}
+                    />
+                    <span>Incluir - Crate no nome</span>
+                  </label>
+                  <select
+                    value={syncMode}
+                    onChange={(e) => setSyncMode(e.target.value as 'both' | 'id3' | 'file')}
+                    className="bg-serato-dark border border-serato-cardBorder rounded-lg px-2 py-1 text-[11px] text-white"
+                    title="Define o que será gravado ao salvar os bloquinhos"
                   >
-                    {label}
+                    <option value="both">Gravar Arquivo + ID3v2.3 + Crates</option>
+                    <option value="id3">Gravar Só Tags ID3v2.3</option>
+                    <option value="file">Renomear Só Arquivo + Crates</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={reviewApplying || Object.values(reviewRows).filter(r => r.dirty).length === 0}
+                    onClick={() => applyReviewItems(Object.values(reviewRows).filter(r => r.dirty))}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black hover:bg-emerald-400 font-bold text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                  >
+                    {reviewApplying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>Aplicar Lote ({Object.values(reviewRows).filter(r => r.dirty).length})</span>
                   </button>
-                ))}
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <select
-                  value={syncMode}
-                  onChange={(e) => setSyncMode(e.target.value as 'both' | 'id3' | 'file')}
-                  className="bg-serato-dark border border-serato-cardBorder rounded-lg px-2 py-1 text-[11px] text-white"
-                  title="Define o que será gravado ao salvar os bloquinhos"
-                >
-                  <option value="both">Gravar Arquivo + ID3v2.3 + Crates</option>
-                  <option value="id3">Gravar Só Tags ID3v2.3</option>
-                  <option value="file">Renomear Só Arquivo + Crates</option>
-                </select>
+
+              {/* Aceleradores em Lote */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] pt-1 border-t border-white/10">
+                <span className="font-bold text-slate-400 mr-1">Aceleradores:</span>
                 <button
                   type="button"
-                  disabled={reviewApplying || Object.values(reviewRows).filter(r => r.dirty).length === 0}
-                  onClick={() => applyReviewItems(Object.values(reviewRows).filter(r => r.dirty))}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black hover:bg-emerald-400 font-bold text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                  onClick={validateAllGreenOnPage}
+                  className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold cursor-pointer"
+                  title="Valida, trava e oculta todas as faixas verdes (Arquivo = ID3) desta página"
                 >
-                  {reviewApplying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  <span>Aplicar Lote ({Object.values(reviewRows).filter(r => r.dirty).length})</span>
+                  ✅ Validar Verdes ({paginatedTracks.filter(t => { const r = reviewRows[t.caminho_abs || t.caminho_rel]; return r && r.consistency === 'ok' && !r.reviewed; }).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyBatchPattern('file_to_id3')}
+                  className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 font-semibold cursor-pointer"
+                >
+                  🔄 Arquivo → Blocos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyBatchPattern('id3_to_file')}
+                  className="px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 font-semibold cursor-pointer"
+                >
+                  🔄 ID3 → Blocos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyBatchPattern('swap')}
+                  className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-semibold cursor-pointer"
+                >
+                  ⇄ Inverter Artista↔Título (Lote)
+                </button>
+                <button
+                  type="button"
+                  disabled={batchRecognizing}
+                  onClick={runBatchOnlineCheck}
+                  className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 font-semibold cursor-pointer flex items-center gap-1 disabled:opacity-40"
+                >
+                  {batchRecognizing && <Loader2 className="w-3 h-3 animate-spin" />}
+                  <span>🤖 Conferir Página Online (Lote)</span>
                 </button>
               </div>
             </div>
@@ -1257,9 +1450,18 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                         ? `${row.title.trim()} (${row.remixer.trim()})`
                         : row.title.trim()
                       : '';
-                    const filePreview = row
-                      ? `${row.artist.trim() ? `${row.artist.trim()} - ` : ''}${fullTitlePreview}${row.comment.trim() ? ` [${row.comment.trim()}]` : ''}${row.ext}`
-                      : track.nome;
+                    const basePreview = row
+                      ? `${row.artist.trim() ? `${row.artist.trim()} - ` : ''}${fullTitlePreview}${row.comment.trim() ? ` [${row.comment.trim()}]` : ''}`
+                      : '';
+                    const crateSuffixClean = row && appendCrateSuffix && row.genre.trim()
+                      ? row.genre.split('>')[0].trim()
+                      : '';
+                    const withCratePreview =
+                      crateSuffixClean && !basePreview.toLowerCase().endsWith(` - ${crateSuffixClean.toLowerCase()}`)
+                        ? `${basePreview} - ${crateSuffixClean}`
+                        : basePreview;
+                    const filePreview = row ? `${withCratePreview}${row.ext}` : track.nome;
+                    const sug = onlineSuggestions[key];
 
                     return (
                       <div key={`${track.caminho_rel}-${globalIdx}`} className={`p-3 border-l-4 ${borderTone} ${zebra} hover:bg-white/[0.05] transition space-y-2`}>
@@ -1424,6 +1626,20 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                               <span className="text-slate-500">
                                 ID3 atual: <span className="text-slate-400">{row.id3_artist || '—'} / {row.id3_title || '—'}</span>
                               </span>
+                              {sug && !row.reviewed && (
+                                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-200">
+                                  <span>
+                                    🤖 {sug.fonte} ({sug.confianca}%): <strong>{sug.artista} - {sug.titulo}</strong>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateReviewField(key, { artist: sug.artista, title: sug.titulo })}
+                                    className="px-1.5 py-0.5 rounded bg-sky-400 text-black font-bold hover:brightness-110 cursor-pointer"
+                                  >
+                                    Aplicar
+                                  </button>
+                                </span>
+                              )}
                             </div>
                           </div>
                         )}

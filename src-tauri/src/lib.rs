@@ -2988,6 +2988,7 @@ mod commands {
         items_json: String,
         serato_path: String,
         sync_mode: String,
+        append_crate_suffix: Option<bool>,
     ) -> Result<String, String> {
         tauri::async_runtime::spawn_blocking(move || {
             let _guard = bloqueio_serato_e_concorrencia(Some(&app), "aplicar revisão em blocos (arquivo/ID3/crates)")?;
@@ -3000,6 +3001,9 @@ mod commands {
                 "--sync-mode".into(),
                 sync_mode,
             ];
+            if append_crate_suffix.unwrap_or(false) {
+                args.push("--append-crate-suffix".into());
+            }
             if !serato_path.trim().is_empty() {
                 args.push("--serato".into());
                 args.push(serato_path);
@@ -3044,6 +3048,31 @@ mod commands {
         })
         .await
         .map_err(|e| format!("Falha na thread de reconhecimento de áudio: {}", e))?
+    }
+
+    #[tauri::command]
+    pub async fn recognize_audio_batch(
+        app: AppHandle,
+        paths: Vec<String>,
+        acoustid_key: String,
+    ) -> Result<String, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            let payload = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
+            let tmp_path = std::env::temp_dir().join(format!("rec_batch_{}.json", generate_operacao_id()));
+            std::fs::write(&tmp_path, payload).map_err(|e| e.to_string())?;
+            let _tmp_guard = TempFileCleanup::new(tmp_path.clone());
+            let mut args = vec![
+                "--recognize-batch-json".into(),
+                tmp_path.to_string_lossy().to_string(),
+            ];
+            if !acoustid_key.trim().is_empty() {
+                args.push("--acoustid-key".into());
+                args.push(acoustid_key);
+            }
+            run_py_json_with_timeout(&app, "audio_recognizer.py", &args, 300)
+        })
+        .await
+        .map_err(|e| format!("Falha na thread de reconhecimento em lote: {}", e))?
     }
 
     #[tauri::command]
@@ -5227,6 +5256,7 @@ pub fn run() {
             commands::set_crate_review_marks,
             commands::get_crate_review_marks,
             commands::recognize_audio_track,
+            commands::recognize_audio_batch,
             commands::export_html_report,
             commands::export_crate_m3u,
             commands::import_m3u_crate,
