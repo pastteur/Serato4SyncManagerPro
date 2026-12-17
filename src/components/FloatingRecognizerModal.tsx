@@ -52,10 +52,13 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Posição arrastável
-  const [pos, setPos] = useState<{ x: number; y: number }>({ x: 24, y: 80 });
+  // Posição arrastável (left/top naturais: mouse cima = janela sobe)
+  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1080;
+    return { x: Math.max(16, w - 414), y: 76 };
+  });
   const dragRef = useRef<{ dragging: boolean; startX: number; startY: number; origX: number; origY: number }>({
-    dragging: false, startX: 0, startY: 0, origX: 24, origY: 80,
+    dragging: false, startX: 0, startY: 0, origX: 24, origY: 76,
   });
 
   useEffect(() => {
@@ -64,18 +67,20 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
       const dx = e.clientX - dragRef.current.startX;
       const dy = e.clientY - dragRef.current.startY;
       setPos({
-        x: Math.max(8, Math.min(window.innerWidth - 180, dragRef.current.origX + dx)),
-        y: Math.max(8, Math.min(window.innerHeight - 80, dragRef.current.origY + dy)),
+        x: Math.max(8, Math.min(window.innerWidth - 200, dragRef.current.origX + dx)),
+        y: Math.max(8, Math.min(window.innerHeight - 56, dragRef.current.origY + dy)),
       });
     };
-    const onUp = () => {
+    const stopDrag = () => {
       dragRef.current.dragging = false;
     };
     window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('mouseup', stopDrag);
+    window.addEventListener('blur', stopDrag);
     return () => {
       window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('mouseup', stopDrag);
+      window.removeEventListener('blur', stopDrag);
     };
   }, []);
 
@@ -175,7 +180,7 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
     const top = candidates[0];
     return (
       <div
-        style={{ right: pos.x, bottom: pos.y }}
+        style={{ left: pos.x, top: pos.y }}
         className="fixed z-50 glass-panel border border-serato-cyan/50 rounded-full px-3.5 py-2 shadow-2xl flex items-center gap-2.5 bg-[#0a0f1c]/95 backdrop-blur-md"
       >
         <Radio className={`w-4 h-4 text-serato-cyan ${loading ? 'animate-pulse' : ''}`} />
@@ -194,7 +199,7 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
 
   return (
     <div
-      style={{ right: pos.x, bottom: pos.y }}
+      style={{ left: pos.x, top: pos.y }}
       className="fixed z-50 w-[390px] max-w-[calc(100vw-24px)] rounded-2xl border border-serato-cyan/40 bg-[#0b101d]/95 backdrop-blur-xl shadow-2xl overflow-hidden flex flex-col"
     >
       {/* Barra de título arrastável */}
