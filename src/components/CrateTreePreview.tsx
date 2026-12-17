@@ -133,6 +133,17 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     setPage(1);
   }, [selectedCrateKey, trackSearch]);
 
+  const resolveTrackAbsPath = (t: CrateTrack): string => {
+    if (t.caminho_abs && t.caminho_abs.startsWith('/')) return t.caminho_abs;
+    const rel = t.caminho_rel || '';
+    if (rel.startsWith('/')) return rel;
+    if (seratoPath) {
+      const root = seratoPath.replace(/\/_Serato_\/?$/i, '').replace(/\/+$/, '');
+      if (root) return `${root}/${rel.replace(/^\/+/, '')}`;
+    }
+    return rel;
+  };
+
   const isNestedSubcrate = (item: CrateTreeItem) =>
     item.subcrate.includes('%%') || item.nome_crate.split('%%').length > 2;
 
@@ -269,17 +280,6 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     const start = (safePage - 1) * PAGE_SIZE;
     return displayedTracks.slice(start, start + PAGE_SIZE);
   }, [displayedTracks, safePage]);
-
-  const resolveTrackAbsPath = (t: CrateTrack): string => {
-    if (t.caminho_abs && t.caminho_abs.startsWith('/')) return t.caminho_abs;
-    const rel = t.caminho_rel || '';
-    if (rel.startsWith('/')) return rel;
-    if (seratoPath) {
-      const root = seratoPath.replace(/\/_Serato_\/?$/i, '').replace(/\/+$/, '');
-      if (root) return `${root}/${rel.replace(/^\/+/, '')}`;
-    }
-    return rel;
-  };
 
   const loadReviewData = async (tracksToLoad: CrateTrack[]) => {
     if (!tracksToLoad.length) return;
