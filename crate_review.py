@@ -387,12 +387,112 @@ def _relink_crates(serato_dir: Optional[str], replacements: List[tuple]) -> int:
     return updated
 
 
+def _build_review_filename(
+    artist: str,
+    full_title: str,
+    comment: str,
+    genre: str,
+    append_crate_suffix: bool,
+    fallback_stem: str,
+    ext: str,
+    collision_tag: str = "",
+) -> str:
+    base_name = f"{artist} - {full_title}" if artist and full_title else (full_title or artist or fallback_stem)
+    if comment:
+        base_name = f"{base_name} [{comment}]"
+    if collision_tag:
+        base_name = f"{base_name} {collision_tag}"
+    if append_crate_suffix and genre:
+        clean_crate = _BAD_FS_RE.sub("", genre.split(">")[0].strip())
+        if clean_crate and not base_name.lower().endswith(f" - {clean_crate.lower()}"):
+            base_name = f"{base_name} - {clean_crate}"
+    base_name = re.sub(r"\s{2,}", " ", base_name).strip(" .")
+    return f"{base_name}{ext}"
+
+
+def _get_audio_bitrate_kbps(src: Path) -> Optional[int]:
+    if mutagen is None:
+        return None
+    try:
+        audio = mutagen.File(str(src))
+        if audio is not None and getattr(audio, "info", None) is not None:
+            br = int(getattr(audio.info, "bitrate", 0) or 0)
+            if br > 0:
+                return br // 1000
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_collision_candidate(
+    src: Path,
+    artist: str,
+    full_title: str,
+    comment: str,
+    genre: str,
+    append_crate_suffix: bool,
+    collision_mode: str,
+) -> Optional[Path]:
+    """
+    Resolve o caminho de destino na MESMA pasta sem mover/excluir arquivos existentes.
+    Retorna None se o nome já coincide com o arquivo atual (sem necessidade de renomear).
+    """
+    ext = src.suffix.lower()
+    new_filename = _build_review_filename(
+        artist, full_title, comment, genre, append_crate_suffix, src.stem, ext
+    )
+    if new_filename == src.name:
+        return None
+
+    cand = src.with_name(new_filename)
+    if not cand.exists() or cand.resolve() == src.resolve():
+        return cand
+
+    mode = (collision_mode or "number").strip().lower()
+    if mode == "block":
+        raise RuntimeError(f"Já existe arquivo com o nome destino: {new_filename}")
+
+    if mode == "bitrate":
+        kbps = _get_audio_bitrate_kbps(src)
+        br_tag = f"[{kbps}k]" if kbps else "[v2]"
+        br_name = _build_review_filename(
+            artist, full_title, comment, genre, append_crate_suffix, src.stem, ext, collision_tag=br_tag
+        )
+        if br_name == src.name:
+            return None
+        br_cand = src.with_name(br_name)
+        if not br_cand.exists() or br_cand.resolve() == src.resolve():
+            return br_cand
+        for idx in range(2, 1000):
+            alt_name = _build_review_filename(
+                artist, full_title, comment, genre, append_crate_suffix, src.stem, ext, collision_tag=f"{br_tag} ({idx})"
+            )
+            if alt_name == src.name:
+                return None
+            alt_cand = src.with_name(alt_name)
+            if not alt_cand.exists() or alt_cand.resolve() == src.resolve():
+                return alt_cand
+
+    for idx in range(2, 1000):
+        alt_name = _build_review_filename(
+            artist, full_title, comment, genre, append_crate_suffix, src.stem, ext, collision_tag=f"({idx})"
+        )
+        if alt_name == src.name:
+            return None
+        alt_cand = src.with_name(alt_name)
+        if not alt_cand.exists() or alt_cand.resolve() == src.resolve():
+            return alt_cand
+
+    raise RuntimeError(f"Muitas duplicatas na pasta para: {new_filename}")
+
+
 def apply_crate_review_batch(
     items: List[Dict[str, Any]],
     serato_dir: Optional[str] = None,
     sync_mode: str = "both",
     mark_reviewed: bool = True,
     append_crate_suffix: bool = False,
+    collision_mode: str = "number",
 ) -> Dict[str, Any]:
     """
     Aplica edições dos bloquinhos:
@@ -421,15 +521,6 @@ def apply_crate_review_batch(
         genre = (entry.get("genre") or "").strip()
 
         full_title = f"{title} ({remixer})" if remixer else title
-        base_name = f"{artist} - {full_title}" if artist and full_title else (full_title or artist or src.stem)
-        if comment:
-            base_name = f"{base_name} [{comment}]"
-        if append_crate_suffix and genre:
-            clean_crate = _BAD_FS_RE.sub("", genre.split(">")[0].strip())
-            if clean_crate and not base_name.lower().endswith(f" - {clean_crate.lower()}"):
-                base_name = f"{base_name} - {clean_crate}"
-        base_name = re.sub(r"\s{2,}", " ", base_name).strip(" .")
-        new_filename = f"{base_name}{src.suffix.lower()}"
 
         try:
             # 1. Gravação ID3v2.3 segura com Journal
@@ -457,19 +548,26 @@ def apply_crate_review_batch(
                 record_operation_after(op_id, str(src))
                 id3_gravado = True
 
-            # 2. Renomeação segura no disco
+            # 2. Renomeação segura no disco (sem alterar pasta)
             dst = src
             arquivo_renomeado = False
-            if sync_mode in ("both", "file") and new_filename != src.name:
-                cand = src.with_name(new_filename)
-                if cand.exists() and cand.resolve() != src.resolve():
-                    raise RuntimeError(f"Já existe arquivo com o nome destino: {new_filename}")
-                tmp = src.with_name(f".tmp_rev_{uuid.uuid4().hex[:6]}{src.suffix.lower()}")
-                os.rename(str(src), str(tmp))
-                os.rename(str(tmp), str(cand))
-                dst = cand
-                arquivo_renomeado = True
-                replacements.append((str(src), str(dst)))
+            if sync_mode in ("both", "file"):
+                cand = _resolve_collision_candidate(
+                    src,
+                    artist=artist,
+                    full_title=full_title,
+                    comment=comment,
+                    genre=genre,
+                    append_crate_suffix=append_crate_suffix,
+                    collision_mode=collision_mode,
+                )
+                if cand is not None:
+                    tmp = src.with_name(f".tmp_rev_{uuid.uuid4().hex[:6]}{src.suffix.lower()}")
+                    os.rename(str(src), str(tmp))
+                    os.rename(str(tmp), str(cand))
+                    dst = cand
+                    arquivo_renomeado = True
+                    replacements.append((str(src), str(dst)))
 
             # 3. Atualiza cache & marca como revisada
             if conn is not None:
@@ -572,6 +670,7 @@ def main():
     parser.add_argument("--serato", type=str, default="", help="Pasta _Serato_")
     parser.add_argument("--sync-mode", type=str, default="both", choices=["both", "id3", "file"])
     parser.add_argument("--append-crate-suffix", action="store_true", help="Inclui ' - <Crate>' ao final do nome do arquivo")
+    parser.add_argument("--collision-mode", type=str, default="number", choices=["number", "bitrate", "block"])
     parser.add_argument("--mark-json", type=str, default="", help="JSON com caminhos para marcar/desmarcar revisão")
     parser.add_argument("--reviewed", type=int, default=1, help="1 para revisada, 0 para pendente")
     parser.add_argument("--get-marks", action="store_true", help="Lista caminhos já validados")
@@ -590,6 +689,7 @@ def main():
             serato_dir=args.serato or None,
             sync_mode=args.sync_mode,
             append_crate_suffix=args.append_crate_suffix,
+            collision_mode=args.collision_mode,
         )
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(0)

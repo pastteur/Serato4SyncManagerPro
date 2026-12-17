@@ -2989,6 +2989,7 @@ mod commands {
         serato_path: String,
         sync_mode: String,
         append_crate_suffix: Option<bool>,
+        collision_mode: Option<String>,
     ) -> Result<String, String> {
         tauri::async_runtime::spawn_blocking(move || {
             let _guard = bloqueio_serato_e_concorrencia(Some(&app), "aplicar revisão em blocos (arquivo/ID3/crates)")?;
@@ -3003,6 +3004,13 @@ mod commands {
             ];
             if append_crate_suffix.unwrap_or(false) {
                 args.push("--append-crate-suffix".into());
+            }
+            if let Some(cm) = collision_mode {
+                let trimmed = cm.trim();
+                if !trimmed.is_empty() {
+                    args.push("--collision-mode".into());
+                    args.push(trimmed.to_string());
+                }
             }
             if !serato_path.trim().is_empty() {
                 args.push("--serato".into());

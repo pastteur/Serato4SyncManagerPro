@@ -110,6 +110,55 @@ class TestCrateReviewAndRecognizer(unittest.TestCase):
         _, faixas_crate, _, _ = ler_faixas_crate_binaria(crate_file)
         self.assertEqual(faixas_crate, [new_path.relative_to(self.lib_root).as_posix()])
 
+    def test_apply_review_collision_number_keeps_same_folder_and_block_fails(self):
+        existing = self.mp3_dir / "Artist - Track - Axé.mp3"
+        _make_minimal_mp3(existing)
+        dup_src = self.mp3_dir / "raw_dup_track.mp3"
+        _make_minimal_mp3(dup_src)
+
+        # Modo block deve falhar sem alterar o arquivo
+        res_block = crate_review.apply_crate_review_batch(
+            [{
+                "caminho_abs": str(dup_src),
+                "artist": "Artist",
+                "title": "Track",
+                "remixer": "",
+                "comment": "",
+                "genre": "Axé",
+            }],
+            serato_dir=str(self.serato_dir),
+            sync_mode="file",
+            mark_reviewed=False,
+            append_crate_suffix=True,
+            collision_mode="block",
+        )
+        self.assertEqual(res_block["erros"], 1)
+        self.assertTrue(dup_src.is_file())
+
+        # Modo number deve numerar (2) na mesma pasta sem remover o existente
+        res_num = crate_review.apply_crate_review_batch(
+            [{
+                "caminho_abs": str(dup_src),
+                "artist": "Artist",
+                "title": "Track",
+                "remixer": "",
+                "comment": "",
+                "genre": "Axé",
+            }],
+            serato_dir=str(self.serato_dir),
+            sync_mode="file",
+            mark_reviewed=False,
+            append_crate_suffix=True,
+            collision_mode="number",
+        )
+        self.assertEqual(res_num["aplicadas"], 1)
+        self.assertEqual(res_num["erros"], 0)
+        renamed = Path(res_num["resultados"][0]["caminho_novo"])
+        self.assertEqual(renamed.parent, self.mp3_dir)
+        self.assertEqual(renamed.name, "Artist - Track (2) - Axé.mp3")
+        self.assertTrue(existing.is_file())
+        self.assertTrue(renamed.is_file())
+
     def test_audio_recognizer_missing_file_returns_clean_json(self):
         res = audio_recognizer.recognize_track(str(self.base / "nao_existe.mp3"), audio_only=True)
         self.assertFalse(res["sucesso"])

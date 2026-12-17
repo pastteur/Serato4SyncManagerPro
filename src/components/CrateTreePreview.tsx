@@ -86,6 +86,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
   const [reviewApplying, setReviewApplying] = useState<boolean>(false);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'divergent' | 'unreviewed' | 'reviewed'>('all');
   const [syncMode, setSyncMode] = useState<'both' | 'id3' | 'file'>('both');
+  const [collisionMode, setCollisionMode] = useState<'number' | 'bitrate' | 'block'>('number');
   const [appendCrateSuffix, setAppendCrateSuffix] = useState<boolean>(true);
   const [batchRecognizing, setBatchRecognizing] = useState<boolean>(false);
   const [onlineSuggestions, setOnlineSuggestions] = useState<Record<string, {
@@ -112,6 +113,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     consistency: 'ok' | 'divergent' | 'missing';
     reviewed: boolean;
     dirty?: boolean;
+    lastError?: string;
   }>>({});
 
   useEffect(() => {
@@ -398,13 +400,19 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
         seratoPath: seratoPath || '',
         syncMode,
         appendCrateSuffix,
+        collisionMode,
       });
       const res = JSON.parse(raw);
       if (res.sucesso) {
-        const msgText = `✅ ${res.aplicadas} faixa(s) salva(s) (${syncMode === 'both' ? 'ID3v2.3 + Arquivo + Crates' : syncMode === 'id3' ? 'ID3v2.3' : 'Arquivo + Crates'}), ${res.crates_atualizadas} crate(s) atualizada(s)${res.erros > 0 ? `, ⚠️ ${res.erros} erro(s)` : ''}.`;
+        const failedResults = (res.resultados || []).filter((r: any) => !r.sucesso && r.erro);
+        const firstErr = failedResults[0]?.erro ? ` (${failedResults[0].erro})` : '';
+        const msgText = `✅ ${res.aplicadas} faixa(s) salva(s) (${syncMode === 'both' ? 'ID3v2.3 + Arquivo + Crates' : syncMode === 'id3' ? 'ID3v2.3' : 'Arquivo + Crates'}), ${res.crates_atualizadas} crate(s) atualizada(s)${res.erros > 0 ? `, ⚠️ ${res.erros} erro(s)${firstErr}` : ''}.`;
         setReviewBanner({ type: res.erros > 0 && res.aplicadas === 0 ? 'err' : 'ok', text: msgText });
         if (onAddLog) {
           onAddLog(msgText);
+          failedResults.slice(0, 5).forEach((fr: any) => {
+            onAddLog(`❌ Falha ao salvar ${fr.caminho_abs || ''}: ${fr.erro}`);
+          });
         }
         setSelectedReviewKeys(new Set());
         const renames: Array<{ oldPath: string; newPath: string; newName: string }> = [];
@@ -431,8 +439,14 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                   consistency: 'ok',
                   reviewed: true,
                   dirty: false,
+                  lastError: undefined,
                 };
               }
+            } else if (!r.sucesso && r.caminho_abs && next[r.caminho_abs]) {
+              next[r.caminho_abs] = {
+                ...next[r.caminho_abs],
+                lastError: r.erro || 'Falha ao salvar',
+              };
             }
           });
           return next;
@@ -1411,6 +1425,16 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                     <option value="id3">Gravar Só Tags ID3v2.3</option>
                     <option value="file">Renomear Só Arquivo + Crates</option>
                   </select>
+                  <select
+                    value={collisionMode}
+                    onChange={(e) => setCollisionMode(e.target.value as 'number' | 'bitrate' | 'block')}
+                    className="bg-serato-dark border border-serato-cardBorder rounded-lg px-2 py-1 text-[11px] text-white"
+                    title="Define o que fazer quando já existe arquivo com o mesmo nome na mesma pasta (sem alterar a pasta)"
+                  >
+                    <option value="number">Se colidir: Numerar (2), (3)</option>
+                    <option value="bitrate">Se colidir: Diferenciar [Bitrate]</option>
+                    <option value="block">Se colidir: Bloquear erro</option>
+                  </select>
                   {(() => {
                     const batchTargets = selectedReviewKeys.size > 0
                       ? Array.from(selectedReviewKeys).map(k => reviewRows[k]).filter(r => r && !r.reviewed)
@@ -1649,6 +1673,11 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
 
                         {row && (
                           <div className={row.reviewed ? 'opacity-50 pointer-events-none select-none' : ''}>
+                            {row.lastError && (
+                              <div className="mb-1.5 px-2 py-1 rounded bg-rose-500/15 border border-rose-500/30 text-[10px] text-rose-300">
+                                ⚠️ {row.lastError}
+                              </div>
+                            )}
                             <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-end">
                               <div className="sm:col-span-3">
                                 <div className="flex items-center justify-between text-[9px] font-mono uppercase text-cyan-300 mb-0.5">
