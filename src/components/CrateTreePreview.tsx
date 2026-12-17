@@ -96,6 +96,8 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
   }>>({});
   const [validatedPaths, setValidatedPaths] = useState<Set<string>>(new Set());
   const [hideValidatedInStandard, setHideValidatedInStandard] = useState<boolean>(true);
+  const [selectedReviewKeys, setSelectedReviewKeys] = useState<Set<string>>(new Set());
+  const [reviewBanner, setReviewBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [reviewRows, setReviewRows] = useState<Record<string, {
     caminho_abs: string;
     arquivo: string;
@@ -134,6 +136,8 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
   // Resetar página ao trocar filtro/crate
   useEffect(() => {
     setPage(1);
+    setSelectedReviewKeys(new Set());
+    setReviewBanner(null);
   }, [selectedCrateKey, trackSearch]);
 
   const resolveTrackAbsPath = (t: CrateTrack): string => {
@@ -397,9 +401,12 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
       });
       const res = JSON.parse(raw);
       if (res.sucesso) {
+        const msgText = `✅ ${res.aplicadas} faixa(s) salva(s) (${syncMode === 'both' ? 'ID3v2.3 + Arquivo + Crates' : syncMode === 'id3' ? 'ID3v2.3' : 'Arquivo + Crates'}), ${res.crates_atualizadas} crate(s) atualizada(s)${res.erros > 0 ? `, ⚠️ ${res.erros} erro(s)` : ''}.`;
+        setReviewBanner({ type: res.erros > 0 && res.aplicadas === 0 ? 'err' : 'ok', text: msgText });
         if (onAddLog) {
-          onAddLog(`✅ Revisão em blocos aplicada: ${res.aplicadas} faixa(s) gravada(s), ${res.crates_atualizadas} crate(s) atualizada(s), ${res.erros} erro(s).`);
+          onAddLog(msgText);
         }
+        setSelectedReviewKeys(new Set());
         const renames: Array<{ oldPath: string; newPath: string; newName: string }> = [];
         (res.resultados || []).forEach((r: any) => {
           if (r.sucesso && r.caminho_antigo && r.caminho_novo && r.caminho_antigo !== r.caminho_novo) {
@@ -444,11 +451,15 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
           onTracksRenamed(renames);
         }
         if (onRefreshCrates) onRefreshCrates();
-      } else if (onAddLog) {
-        onAddLog(`❌ Revisão em blocos: ${res.erro || 'Falha ao aplicar'}`);
+      } else {
+        const errTxt = `❌ Revisão em blocos: ${res.erro || 'Falha ao aplicar'}`;
+        setReviewBanner({ type: 'err', text: errTxt });
+        if (onAddLog) onAddLog(errTxt);
       }
     } catch (e) {
-      if (onAddLog) onAddLog(`❌ Erro ao gravar blocos: ${e}`);
+      const errTxt = `❌ Erro ao gravar blocos: ${e}`;
+      setReviewBanner({ type: 'err', text: errTxt });
+      if (onAddLog) onAddLog(errTxt);
     } finally {
       setReviewApplying(false);
     }
@@ -1400,21 +1411,56 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                     <option value="id3">Gravar Só Tags ID3v2.3</option>
                     <option value="file">Renomear Só Arquivo + Crates</option>
                   </select>
-                  <button
-                    type="button"
-                    disabled={reviewApplying || Object.values(reviewRows).filter(r => r.dirty).length === 0}
-                    onClick={() => applyReviewItems(Object.values(reviewRows).filter(r => r.dirty))}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black hover:bg-emerald-400 font-bold text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-                  >
-                    {reviewApplying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    <span>Aplicar Lote ({Object.values(reviewRows).filter(r => r.dirty).length})</span>
-                  </button>
+                  {(() => {
+                    const batchTargets = selectedReviewKeys.size > 0
+                      ? Array.from(selectedReviewKeys).map(k => reviewRows[k]).filter(r => r && !r.reviewed)
+                      : Object.values(reviewRows).filter(r => r.dirty && !r.reviewed);
+                    return (
+                      <button
+                        type="button"
+                        disabled={reviewApplying || batchTargets.length === 0}
+                        onClick={() => applyReviewItems(batchTargets)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-500 text-black hover:bg-emerald-400 font-bold text-[11px] flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                        title={selectedReviewKeys.size > 0 ? 'Salvar todas as faixas selecionadas' : 'Salvar todas as faixas editadas'}
+                      >
+                        {reviewApplying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        <span>Aplicar Lote ({batchTargets.length})</span>
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
+
+              {reviewBanner && (
+                <div className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center justify-between ${
+                  reviewBanner.type === 'ok'
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                }`}>
+                  <span>{reviewBanner.text}</span>
+                  <button type="button" onClick={() => setReviewBanner(null)} className="ml-2 text-xs opacity-70 hover:opacity-100 cursor-pointer">✕</button>
+                </div>
+              )}
 
               {/* Aceleradores em Lote */}
               <div className="flex flex-wrap items-center gap-1.5 text-[10px] pt-1 border-t border-white/10">
                 <span className="font-bold text-slate-400 mr-1">Aceleradores:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const unrev = paginatedTracks
+                      .map(t => resolveTrackAbsPath(t))
+                      .filter(k => reviewRows[k] && !reviewRows[k].reviewed);
+                    if (unrev.length > 0 && unrev.every(k => selectedReviewKeys.has(k))) {
+                      setSelectedReviewKeys(new Set());
+                    } else {
+                      setSelectedReviewKeys(new Set(unrev));
+                    }
+                  }}
+                  className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold cursor-pointer"
+                >
+                  {selectedReviewKeys.size > 0 ? `☑ Desmarcar (${selectedReviewKeys.size})` : '☐ Selecionar Todas'}
+                </button>
                 <button
                   type="button"
                   onClick={validateAllGreenOnPage}
@@ -1515,6 +1561,22 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                       <div key={`${track.caminho_rel}-${globalIdx}`} className={`p-3 border-l-4 ${borderTone} ${zebra} hover:bg-white/[0.05] transition space-y-2`}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
+                            {row && !row.reviewed && (
+                              <input
+                                type="checkbox"
+                                checked={selectedReviewKeys.has(key)}
+                                onChange={() => {
+                                  setSelectedReviewKeys(prev => {
+                                    const next = new Set(prev);
+                                    if (next.has(key)) next.delete(key);
+                                    else next.add(key);
+                                    return next;
+                                  });
+                                }}
+                                className="rounded border-slate-600 bg-serato-dark cursor-pointer"
+                                title="Selecionar para Aplicar Lote"
+                              />
+                            )}
                             <span className="font-mono text-[10px] text-slate-400">#{globalIdx}</span>
                             <span className="text-xs font-semibold text-white truncate max-w-[440px]" title={track.nome}>
                               {track.nome}

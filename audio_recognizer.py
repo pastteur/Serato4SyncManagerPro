@@ -166,61 +166,66 @@ def _recognize_shazam(filepath: Path, start_sec: float = -1.0) -> List[Dict[str,
     if start_sec >= 0:
         offsets = [start_sec]
     elif total_dur > 30.0:
-        offsets = [round(total_dur * 0.28, 1), round(total_dur * 0.55, 1)]
+        offsets = [round(total_dur * 0.25, 1), round(total_dur * 0.50, 1)]
     else:
         offsets = [0.0]
 
-    candidates: List[Dict[str, Any]] = []
-    for off in offsets:
-        sample = _extract_audio_sample(filepath, start_sec=off, dur_sec=10.0)
-        target = sample or filepath
+    async def _run_offsets():
+        shazam = Shazam()
+        found: List[Dict[str, Any]] = []
         try:
-            async def _run():
-                shazam = Shazam()
+            for idx, off in enumerate(offsets):
+                if idx > 0:
+                    await asyncio.sleep(0.4)
+                sample = _extract_audio_sample(filepath, start_sec=off, dur_sec=5.0)
+                target = sample or filepath
                 try:
-                    return await asyncio.wait_for(shazam.recognize(str(target)), timeout=12.0)
-                finally:
-                    hc = getattr(shazam, "http_client", None)
-                    client = getattr(hc, "client", None)
-                    if client is not None and hasattr(client, "close"):
-                        try:
-                            await client.close()
-                        except Exception:
-                            pass
-
-            out = asyncio.run(_run())
-            track = (out or {}).get("track")
-            if isinstance(track, dict) and track.get("title"):
-                sections = track.get("sections") or []
-                album = ""
-                year = ""
-                for sec in sections:
-                    for meta in sec.get("metadata") or []:
-                        if meta.get("title") == "Album":
-                            album = str(meta.get("text") or "")
-                        elif meta.get("title") == "Released":
-                            year = str(meta.get("text") or "")
-                cover = ((track.get("images") or {}).get("coverart") or "")
-                candidates.append({
-                    "fonte": "Shazam (Áudio)",
-                    "confianca": 98,
-                    "artista": str(track.get("subtitle") or "").strip(),
-                    "titulo": str(track.get("title") or "").strip(),
-                    "album": album,
-                    "ano": year,
-                    "capa": cover,
-                    "duracao_seg": 0,
-                })
-                break
-        except Exception:
-            pass
-        finally:
-            if sample is not None and sample.exists():
-                try:
-                    sample.unlink()
+                    out = await asyncio.wait_for(shazam.recognize(str(target)), timeout=9.0)
+                    track = (out or {}).get("track")
+                    if isinstance(track, dict) and track.get("title"):
+                        sections = track.get("sections") or []
+                        album = ""
+                        year = ""
+                        for sec in sections:
+                            for meta in sec.get("metadata") or []:
+                                if meta.get("title") == "Album":
+                                    album = str(meta.get("text") or "")
+                                elif meta.get("title") == "Released":
+                                    year = str(meta.get("text") or "")
+                        cover = ((track.get("images") or {}).get("coverart") or "")
+                        found.append({
+                            "fonte": "Shazam (Áudio)",
+                            "confianca": 98,
+                            "artista": str(track.get("subtitle") or "").strip(),
+                            "titulo": str(track.get("title") or "").strip(),
+                            "album": album,
+                            "ano": year,
+                            "capa": cover,
+                            "duracao_seg": 0,
+                        })
+                        break
                 except Exception:
                     pass
-    return candidates
+                finally:
+                    if sample is not None and sample.exists():
+                        try:
+                            sample.unlink()
+                        except Exception:
+                            pass
+        finally:
+            hc = getattr(shazam, "http_client", None)
+            client = getattr(hc, "client", None)
+            if client is not None and hasattr(client, "close"):
+                try:
+                    await client.close()
+                except Exception:
+                    pass
+        return found
+
+    try:
+        return asyncio.run(_run_offsets())
+    except Exception:
+        return []
 
 
 def _recognize_acoustid(filepath: Path, api_key: str) -> List[Dict[str, Any]]:
@@ -427,11 +432,11 @@ def recognize_track(
 
 
 def recognize_batch(paths: List[str], acoustid_key: str = "", audio_only: bool = True) -> Dict[str, Any]:
-    """Reconhece um lote de faixas em paralelo (máx 4 workers para respeitar APIs)."""
+    """Reconhece um lote de faixas com concorrência limitada (2 workers) para evitar rate limit 429."""
     resultados: List[Dict[str, Any]] = []
     if not paths:
         return {"sucesso": True, "total": 0, "resultados": []}
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         resultados = list(pool.map(
             lambda p: recognize_track(p, acoustid_key=acoustid_key, force_refresh=False, audio_only=audio_only),
             paths,

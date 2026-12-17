@@ -592,7 +592,7 @@ def _relink_crates_for_conversions(serato_dir: Optional[str], replacements: List
     crates_updated = 0
     for crate in sorted(subs.glob("*.crate")):
         try:
-            header, faixas, outros, blocos = ler_faixas_crate_binaria(crate)
+            _, faixas, outros, header = ler_faixas_crate_binaria(crate)
             changed = False
             novas_faixas = []
             for rel in faixas:
@@ -609,7 +609,6 @@ def _relink_crates_for_conversions(serato_dir: Optional[str], replacements: List
                     header_antigo=header,
                     outros_blocos=outros,
                     action_name="format_studio_relink",
-                    track_blocks=blocos,
                 )
                 if res.get("sucesso"):
                     crates_updated += 1

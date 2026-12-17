@@ -92,6 +92,15 @@ def _open_review_db() -> Optional[sqlite3.Connection]:
         return None
 
 
+def _resolve_unicode_path(raw_p: str) -> Optional[Path]:
+    raw = os.path.expanduser(str(raw_p))
+    for variant in (raw, unicodedata.normalize("NFC", raw), unicodedata.normalize("NFD", raw)):
+        cand = Path(variant)
+        if cand.is_file():
+            return cand
+    return None
+
+
 def _file_sig(p: Path) -> tuple:
     try:
         st = p.stat()
@@ -117,11 +126,7 @@ def _split_parens_and_brackets(text: str):
 
     def _repl_bracket(m):
         inner = m.group(1).strip()
-        if not inner:
-            return ""
-        if _REMIX_KEYWORDS_RE.search(inner):
-            remixers.append(inner)
-        else:
+        if inner:
             comments.append(inner)
         return ""
 
@@ -360,7 +365,7 @@ def _relink_crates(serato_dir: Optional[str], replacements: List[tuple]) -> int:
     updated = 0
     for crate in sorted(subs.glob("*.crate")):
         try:
-            header, faixas, outros, blocos = ler_faixas_crate_binaria(crate)
+            _, faixas, outros, header = ler_faixas_crate_binaria(crate)
             changed = False
             novas = []
             for rel in faixas:
@@ -373,7 +378,7 @@ def _relink_crates(serato_dir: Optional[str], replacements: List[tuple]) -> int:
             if changed:
                 res = write_crate_atomic(
                     crate, novas, header_antigo=header, outros_blocos=outros,
-                    action_name="crate_review_relink", track_blocks=blocos,
+                    action_name="crate_review_relink",
                 )
                 if res.get("sucesso"):
                     updated += 1
@@ -403,10 +408,10 @@ def apply_crate_review_batch(
 
     for entry in items:
         raw_p = entry.get("caminho_abs", "")
-        src = Path(os.path.expanduser(str(raw_p)))
-        if not src.is_file():
+        src = _resolve_unicode_path(raw_p)
+        if src is None:
             erros += 1
-            resultados.append({"caminho_abs": str(src), "sucesso": False, "erro": "Arquivo não encontrado"})
+            resultados.append({"caminho_abs": str(raw_p), "sucesso": False, "erro": f"Arquivo não encontrado: {raw_p}"})
             continue
 
         artist = _BAD_FS_RE.sub("", (entry.get("artist") or "").strip())
@@ -428,6 +433,7 @@ def apply_crate_review_batch(
 
         try:
             # 1. Gravação ID3v2.3 segura com Journal
+            id3_gravado = False
             if sync_mode in ("both", "id3") and src.suffix.lower() == ".mp3" and ID3 is not None:
                 from journal import record_id3_before_change, record_operation_after
                 op_id = record_id3_before_change(str(src), action="crate_review_blocks")
@@ -441,17 +447,19 @@ def apply_crate_review_batch(
                 if full_title:
                     tags.delall("TIT2")
                     tags.add(TIT2(encoding=3, text=full_title))
+                tags.delall("COMM")
                 if comment:
-                    tags.delall("COMM")
                     tags.add(COMM(encoding=3, lang="eng", desc="", text=comment))
                 if genre:
                     tags.delall("TCON")
                     tags.add(TCON(encoding=3, text=genre))
                 tags.save(str(src), v2_version=3)
                 record_operation_after(op_id, str(src))
+                id3_gravado = True
 
             # 2. Renomeação segura no disco
             dst = src
+            arquivo_renomeado = False
             if sync_mode in ("both", "file") and new_filename != src.name:
                 cand = src.with_name(new_filename)
                 if cand.exists() and cand.resolve() != src.resolve():
@@ -460,6 +468,7 @@ def apply_crate_review_batch(
                 os.rename(str(src), str(tmp))
                 os.rename(str(tmp), str(cand))
                 dst = cand
+                arquivo_renomeado = True
                 replacements.append((str(src), str(dst)))
 
             # 3. Atualiza cache & marca como revisada
@@ -488,9 +497,11 @@ def apply_crate_review_batch(
 
             aplicadas += 1
             resultados.append({
-                "caminho_antigo": str(src),
-                "caminho_novo": str(dst),
+                "caminho_antigo": str(raw_p),
+                "caminho_novo": unicodedata.normalize("NFC", str(dst)),
                 "arquivo_novo": dst.name,
+                "id3_gravado": id3_gravado,
+                "arquivo_renomeado": arquivo_renomeado,
                 "sucesso": True,
             })
         except Exception as exc:
