@@ -248,7 +248,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     }
 
     if (!reviewMode && hideValidatedInStandard && validatedPaths.size > 0) {
-      base = base.filter(t => !validatedPaths.has(t.caminho_abs || t.caminho_rel));
+      base = base.filter(t => !validatedPaths.has(resolveTrackAbsPath(t)));
     }
 
     if (!term) return base;
@@ -270,12 +270,23 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
     return displayedTracks.slice(start, start + PAGE_SIZE);
   }, [displayedTracks, safePage]);
 
+  const resolveTrackAbsPath = (t: CrateTrack): string => {
+    if (t.caminho_abs && t.caminho_abs.startsWith('/')) return t.caminho_abs;
+    const rel = t.caminho_rel || '';
+    if (rel.startsWith('/')) return rel;
+    if (seratoPath) {
+      const root = seratoPath.replace(/\/_Serato_\/?$/i, '').replace(/\/+$/, '');
+      if (root) return `${root}/${rel.replace(/^\/+/, '')}`;
+    }
+    return rel;
+  };
+
   const loadReviewData = async (tracksToLoad: CrateTrack[]) => {
     if (!tracksToLoad.length) return;
     setReviewLoading(true);
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const paths = tracksToLoad.map(t => t.caminho_abs || t.caminho_rel).filter(Boolean);
+      const paths = tracksToLoad.map(t => resolveTrackAbsPath(t)).filter(Boolean);
       const crateLabel = activeCrate?.nome_exibicao || activeCrate?.subcrate || '';
       const raw = await invoke<string>('inspect_crate_review', { paths, crateName: crateLabel });
       const res = JSON.parse(raw);
@@ -464,7 +475,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
 
   const validateAllGreenOnPage = async () => {
     const greenKeys = paginatedTracks
-      .map(t => t.caminho_abs || t.caminho_rel)
+      .map(t => resolveTrackAbsPath(t))
       .filter(k => {
         const r = reviewRows[k];
         return r && r.consistency === 'ok' && !r.reviewed;
@@ -496,7 +507,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
 
   const applyBatchPattern = (pattern: 'swap' | 'file_to_id3' | 'id3_to_file') => {
     const unreviewedKeys = paginatedTracks
-      .map(t => t.caminho_abs || t.caminho_rel)
+      .map(t => resolveTrackAbsPath(t))
       .filter(k => {
         const r = reviewRows[k];
         return r && !r.reviewed;
@@ -535,7 +546,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
 
   const runBatchOnlineCheck = async () => {
     const unreviewedKeys = paginatedTracks
-      .map(t => t.caminho_abs || t.caminho_rel)
+      .map(t => resolveTrackAbsPath(t))
       .filter(k => {
         const r = reviewRows[k];
         return r && !r.reviewed;
@@ -1373,7 +1384,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                   className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold cursor-pointer"
                   title="Valida, trava e oculta todas as faixas verdes (Arquivo = ID3) desta página"
                 >
-                  ✅ Validar Verdes ({paginatedTracks.filter(t => { const r = reviewRows[t.caminho_abs || t.caminho_rel]; return r && r.consistency === 'ok' && !r.reviewed; }).length})
+                  ✅ Validar Verdes ({paginatedTracks.filter(t => { const r = reviewRows[resolveTrackAbsPath(t)]; return r && r.consistency === 'ok' && !r.reviewed; }).length})
                 </button>
                 <button
                   type="button"
@@ -1426,7 +1437,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                 )}
                 {paginatedTracks
                   .filter((track) => {
-                    const key = track.caminho_abs || track.caminho_rel;
+                    const key = resolveTrackAbsPath(track);
                     const row = reviewRows[key];
                     if (!row || reviewFilter === 'all') return true;
                     if (reviewFilter === 'divergent') return row.consistency !== 'ok';
@@ -1436,7 +1447,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                   })
                   .map((track, idx) => {
                     const globalIdx = (safePage - 1) * PAGE_SIZE + idx + 1;
-                    const key = track.caminho_abs || track.caminho_rel;
+                    const key = resolveTrackAbsPath(track);
                     const row = reviewRows[key];
                     const zebra = idx % 2 === 0 ? 'bg-[#0b101b]' : 'bg-[#121a2a]';
                     const borderTone =
@@ -1699,7 +1710,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onPlayTrack({
-                                  caminho: track.caminho_abs || track.caminho_rel,
+                                  caminho: resolveTrackAbsPath(track),
                                   nome: track.nome
                                 })}
                                 className="p-1 rounded hover:bg-slate-700 text-amber-400 hover:text-white transition cursor-pointer"
@@ -1711,7 +1722,7 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                             {onOpenFileInFinder && (
                               <button
                                 type="button"
-                                onClick={() => onOpenFileInFinder(track.caminho_abs || track.caminho_rel)}
+                                onClick={() => onOpenFileInFinder(resolveTrackAbsPath(track))}
                                 className="p-1 rounded hover:bg-slate-700 text-serato-cyan hover:text-white transition cursor-pointer"
                                 title="Abrir pasta no Finder"
                               >
@@ -1721,16 +1732,16 @@ export const CrateTreePreview: React.FC<CrateTreePreviewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                const k = track.caminho_abs || track.caminho_rel;
+                                const k = resolveTrackAbsPath(track);
                                 toggleReviewMark(k, !validatedPaths.has(k));
                               }}
                               className={`p-1 rounded transition cursor-pointer ${
-                                validatedPaths.has(track.caminho_abs || track.caminho_rel)
+                                validatedPaths.has(resolveTrackAbsPath(track))
                                   ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
                                   : 'hover:bg-slate-700 text-slate-400 hover:text-emerald-400'
                               }`}
                               title={
-                                validatedPaths.has(track.caminho_abs || track.caminho_rel)
+                                validatedPaths.has(resolveTrackAbsPath(track))
                                   ? 'Desbloquear validação desta faixa'
                                   : 'Confirmar validação (trava alterações e oculta do modo padrão)'
                               }

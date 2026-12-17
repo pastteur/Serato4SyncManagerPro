@@ -884,6 +884,7 @@ def rewrite_crate_order(serato_dir: str, crate_name: str, ordered_tracks: List[s
 def list_crates_tree(serato_dir: str) -> Dict[str, Any]:
     """Varre todas as crates de Subcrates e retorna o mapa completo no formato crates_arvore."""
     s_path = Path(os.path.expanduser(serato_dir)).resolve()
+    lib_root = library_root_for(serato_dir)
     subcrates_dir = s_path / "Subcrates" if (s_path / "Subcrates").exists() else s_path
     if not subcrates_dir.exists():
         return {"sucesso": False, "erro": f"Pasta Subcrates não encontrada em: {serato_dir}", "crates_arvore": {}}
@@ -912,9 +913,11 @@ def list_crates_tree(serato_dir: str) -> Dict[str, Any]:
             total_tracks += 1
             filename = t.split('/')[-1] if '/' in t else t.split('\\')[-1]
             ext = Path(filename).suffix.upper().replace('.', '') or "MP3"
+            abs_p = t if os.path.isabs(t) else str(lib_root / t)
             faixas_lista.append({
                 "nome": filename,
                 "caminho_rel": t,
+                "caminho_abs": abs_p,
                 "formato": ext
             })
 
