@@ -139,7 +139,13 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
         setErrorMsg(res.erro || 'Falha ao identificar faixa.');
       }
     } catch (e) {
-      setErrorMsg(String(e));
+      const rawErr = String(e);
+      try {
+        const parsedErr = JSON.parse(rawErr);
+        setErrorMsg(parsedErr.mensagem || parsedErr.erro || rawErr);
+      } catch {
+        setErrorMsg(rawErr);
+      }
     } finally {
       setLoading(false);
     }

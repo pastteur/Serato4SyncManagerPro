@@ -3048,7 +3048,7 @@ mod commands {
             if !audio_only.unwrap_or(true) {
                 args.push("--allow-metadata-fallback".into());
             }
-            run_py_json_with_timeout(&app, "audio_recognizer.py", &args, 60)
+            run_py_json_with_timeout(&app, "audio_recognizer.py", &args, 90)
         })
         .await
         .map_err(|e| format!("Falha na thread de reconhecimento de áudio: {}", e))?

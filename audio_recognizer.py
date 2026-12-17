@@ -166,19 +166,19 @@ def _recognize_shazam(filepath: Path, start_sec: float = -1.0) -> List[Dict[str,
     if start_sec >= 0:
         offsets = [start_sec]
     elif total_dur > 30.0:
-        offsets = [round(total_dur * 0.28, 1), round(total_dur * 0.55, 1), round(total_dur * 0.12, 1)]
+        offsets = [round(total_dur * 0.28, 1), round(total_dur * 0.55, 1)]
     else:
         offsets = [0.0]
 
     candidates: List[Dict[str, Any]] = []
     for off in offsets:
-        sample = _extract_audio_sample(filepath, start_sec=off, dur_sec=12.0)
+        sample = _extract_audio_sample(filepath, start_sec=off, dur_sec=10.0)
         target = sample or filepath
         try:
             async def _run():
                 shazam = Shazam()
                 try:
-                    return await shazam.recognize(str(target))
+                    return await asyncio.wait_for(shazam.recognize(str(target)), timeout=12.0)
                 finally:
                     hc = getattr(shazam, "http_client", None)
                     client = getattr(hc, "client", None)
@@ -228,7 +228,7 @@ def _recognize_acoustid(filepath: Path, api_key: str) -> List[Dict[str, Any]]:
     if not fpcalc or not api_key.strip():
         return []
     try:
-        proc = subprocess.run([fpcalc, "-json", str(filepath)], capture_output=True, text=True, timeout=20)
+        proc = subprocess.run([fpcalc, "-length", "120", "-json", str(filepath)], capture_output=True, text=True, timeout=12)
         if proc.returncode != 0:
             return []
         fp_data = json.loads(proc.stdout)
