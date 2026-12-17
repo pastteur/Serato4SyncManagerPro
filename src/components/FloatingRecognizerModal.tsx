@@ -47,6 +47,7 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
     }
   });
   const [showKeyConfig, setShowKeyConfig] = useState(false);
+  const [audioOnly, setAudioOnly] = useState<boolean>(true);
   const [candidates, setCandidates] = useState<CandidateItem[]>([]);
   const [engineInfo, setEngineInfo] = useState<{ shazam?: boolean; fpcalc?: boolean; acoustid?: boolean } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -121,6 +122,7 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
         acoustidKey,
         startSec: null,
         force,
+        audioOnly,
       });
       const res = JSON.parse(raw);
       if (res.sucesso) {
@@ -265,15 +267,25 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoRecognize}
-              onChange={(e) => setAutoRecognize(e.target.checked)}
-            />
-            <span>Auto-identificar ao dar Play</span>
-          </label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col gap-1">
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoRecognize}
+                onChange={(e) => setAutoRecognize(e.target.checked)}
+              />
+              <span>Auto-identificar ao dar Play</span>
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-serato-cyan cursor-pointer" title="Desconsidera o nome/tag do arquivo e identifica apenas ouvindo o áudio (Shazam / AcoustID)">
+              <input
+                type="checkbox"
+                checked={audioOnly}
+                onChange={(e) => setAudioOnly(e.target.checked)}
+              />
+              <span>🎧 Somente Áudio (ignorar nome)</span>
+            </label>
+          </div>
 
           <button
             type="button"

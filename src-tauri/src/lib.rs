@@ -3030,6 +3030,7 @@ mod commands {
         acoustid_key: String,
         start_sec: Option<f64>,
         force: Option<bool>,
+        audio_only: Option<bool>,
     ) -> Result<String, String> {
         tauri::async_runtime::spawn_blocking(move || {
             let mut args = vec!["--recognize".into(), filepath];
@@ -3044,7 +3045,10 @@ mod commands {
             if force.unwrap_or(false) {
                 args.push("--force".into());
             }
-            run_py_json_with_timeout(&app, "audio_recognizer.py", &args, 45)
+            if !audio_only.unwrap_or(true) {
+                args.push("--allow-metadata-fallback".into());
+            }
+            run_py_json_with_timeout(&app, "audio_recognizer.py", &args, 60)
         })
         .await
         .map_err(|e| format!("Falha na thread de reconhecimento de áudio: {}", e))?

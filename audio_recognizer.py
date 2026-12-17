@@ -153,45 +153,73 @@ def _extract_audio_sample(filepath: Path, start_sec: float = -1.0, dur_sec: floa
 def _recognize_shazam(filepath: Path, start_sec: float = -1.0) -> List[Dict[str, Any]]:
     if Shazam is None:
         return []
-    sample = _extract_audio_sample(filepath, start_sec=start_sec, dur_sec=12.0)
-    target = sample or filepath
-    candidates: List[Dict[str, Any]] = []
-    try:
-        async def _run():
-            shazam = Shazam()
-            return await shazam.recognize(str(target))
 
-        out = asyncio.run(_run())
-        track = (out or {}).get("track")
-        if isinstance(track, dict) and track.get("title"):
-            sections = track.get("sections") or []
-            album = ""
-            year = ""
-            for sec in sections:
-                for meta in sec.get("metadata") or []:
-                    if meta.get("title") == "Album":
-                        album = str(meta.get("text") or "")
-                    elif meta.get("title") == "Released":
-                        year = str(meta.get("text") or "")
-            cover = ((track.get("images") or {}).get("coverart") or "")
-            candidates.append({
-                "fonte": "Shazam (Áudio)",
-                "confianca": 98,
-                "artista": str(track.get("subtitle") or "").strip(),
-                "titulo": str(track.get("title") or "").strip(),
-                "album": album,
-                "ano": year,
-                "capa": cover,
-                "duracao_seg": 0,
-            })
-    except Exception:
-        pass
-    finally:
-        if sample is not None and sample.exists():
-            try:
-                sample.unlink()
-            except Exception:
-                pass
+    total_dur = 0.0
+    if mutagen is not None:
+        try:
+            a = mutagen.File(str(filepath))
+            if a is not None and getattr(a, "info", None):
+                total_dur = float(getattr(a.info, "length", 0.0) or 0.0)
+        except Exception:
+            pass
+
+    if start_sec >= 0:
+        offsets = [start_sec]
+    elif total_dur > 30.0:
+        offsets = [round(total_dur * 0.28, 1), round(total_dur * 0.55, 1), round(total_dur * 0.12, 1)]
+    else:
+        offsets = [0.0]
+
+    candidates: List[Dict[str, Any]] = []
+    for off in offsets:
+        sample = _extract_audio_sample(filepath, start_sec=off, dur_sec=12.0)
+        target = sample or filepath
+        try:
+            async def _run():
+                shazam = Shazam()
+                try:
+                    return await shazam.recognize(str(target))
+                finally:
+                    hc = getattr(shazam, "http_client", None)
+                    client = getattr(hc, "client", None)
+                    if client is not None and hasattr(client, "close"):
+                        try:
+                            await client.close()
+                        except Exception:
+                            pass
+
+            out = asyncio.run(_run())
+            track = (out or {}).get("track")
+            if isinstance(track, dict) and track.get("title"):
+                sections = track.get("sections") or []
+                album = ""
+                year = ""
+                for sec in sections:
+                    for meta in sec.get("metadata") or []:
+                        if meta.get("title") == "Album":
+                            album = str(meta.get("text") or "")
+                        elif meta.get("title") == "Released":
+                            year = str(meta.get("text") or "")
+                cover = ((track.get("images") or {}).get("coverart") or "")
+                candidates.append({
+                    "fonte": "Shazam (Áudio)",
+                    "confianca": 98,
+                    "artista": str(track.get("subtitle") or "").strip(),
+                    "titulo": str(track.get("title") or "").strip(),
+                    "album": album,
+                    "ano": year,
+                    "capa": cover,
+                    "duracao_seg": 0,
+                })
+                break
+        except Exception:
+            pass
+        finally:
+            if sample is not None and sample.exists():
+                try:
+                    sample.unlink()
+                except Exception:
+                    pass
     return candidates
 
 
@@ -327,6 +355,7 @@ def recognize_track(
     acoustid_key: str = "",
     start_sec: float = -1.0,
     force_refresh: bool = False,
+    audio_only: bool = True,
 ) -> Dict[str, Any]:
     p = _resolve_unicode_path(filepath_str)
     if p is None:
@@ -346,21 +375,23 @@ def recognize_track(
             ).fetchone()
             if row and row[0] == mtime_ns and row[1] == sz:
                 cached = json.loads(row[2])
-                cached["cached"] = True
-                conn.close()
-                return cached
+                # Só usa cache se tiver o modo compatível (ou se shazam já rodou)
+                if not audio_only or cached.get("audio_only") is True or cached.get("shazam_disponivel") is True:
+                    cached["cached"] = True
+                    conn.close()
+                    return cached
         except Exception:
             pass
 
     candidatos: List[Dict[str, Any]] = []
-    # 1. Shazam (se shazamio instalado)
+    # 1. Shazam (100% por áudio, ignora nome do arquivo)
     candidatos.extend(_recognize_shazam(p, start_sec=start_sec))
-    # 2. AcoustID (fpcalc + chave gratuita)
+    # 2. AcoustID (fpcalc fingerprint + chave gratuita, 100% por áudio)
     key_eff = acoustid_key.strip() or os.environ.get("ACOUSTID_API_KEY", "").strip()
     if key_eff:
         candidatos.extend(_recognize_acoustid(p, key_eff))
-    # 3. Cruzamento Deezer + iTunes
-    if len(candidatos) < 3:
+    # 3. Cruzamento textual Deezer + iTunes (somente se audio_only=False)
+    if not audio_only and len(candidatos) < 3:
         candidatos.extend(_recognize_online_metadata(p))
 
     # Deduplica por (artista, titulo) mantendo maior confiança
@@ -374,6 +405,7 @@ def recognize_track(
         "sucesso": True,
         "arquivo": p.name,
         "caminho_abs": p_norm,
+        "audio_only": audio_only,
         "shazam_disponivel": Shazam is not None,
         "fpcalc_disponivel": bool(get_fpcalc_bin()),
         "acoustid_configurado": bool(key_eff),
@@ -394,14 +426,14 @@ def recognize_track(
     return res
 
 
-def recognize_batch(paths: List[str], acoustid_key: str = "") -> Dict[str, Any]:
+def recognize_batch(paths: List[str], acoustid_key: str = "", audio_only: bool = True) -> Dict[str, Any]:
     """Reconhece um lote de faixas em paralelo (máx 4 workers para respeitar APIs)."""
     resultados: List[Dict[str, Any]] = []
     if not paths:
         return {"sucesso": True, "total": 0, "resultados": []}
     with ThreadPoolExecutor(max_workers=4) as pool:
         resultados = list(pool.map(
-            lambda p: recognize_track(p, acoustid_key=acoustid_key, force_refresh=False),
+            lambda p: recognize_track(p, acoustid_key=acoustid_key, force_refresh=False, audio_only=audio_only),
             paths,
         ))
     return {
@@ -418,16 +450,25 @@ def main():
     parser.add_argument("--acoustid-key", type=str, default="", help="Chave API AcoustID opcional")
     parser.add_argument("--start-sec", type=float, default=-1.0, help="Posição inicial da amostra (s)")
     parser.add_argument("--force", action="store_true", help="Ignora cache")
+    parser.add_argument("--allow-metadata-fallback", action="store_true", help="Permite busca textual em Deezer/iTunes se áudio não bater")
     args = parser.parse_args()
+
+    audio_only = not args.allow_metadata_fallback
 
     if args.recognize_batch_json:
         paths = json.loads(Path(args.recognize_batch_json).read_text(encoding="utf-8"))
-        res = recognize_batch(paths, acoustid_key=args.acoustid_key)
+        res = recognize_batch(paths, acoustid_key=args.acoustid_key, audio_only=audio_only)
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(0)
 
     if args.recognize:
-        res = recognize_track(args.recognize, acoustid_key=args.acoustid_key, start_sec=args.start_sec, force_refresh=args.force)
+        res = recognize_track(
+            args.recognize,
+            acoustid_key=args.acoustid_key,
+            start_sec=args.start_sec,
+            force_refresh=args.force,
+            audio_only=audio_only,
+        )
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(0)
 
