@@ -166,7 +166,7 @@ def _recognize_shazam(filepath: Path, start_sec: float = -1.0) -> List[Dict[str,
     if start_sec >= 0:
         offsets = [start_sec]
     elif total_dur > 30.0:
-        offsets = [round(total_dur * 0.25, 1), round(total_dur * 0.50, 1)]
+        offsets = [round(total_dur * 0.30, 1), round(total_dur * 0.58, 1), round(total_dur * 0.15, 1)]
     else:
         offsets = [0.0]
 
@@ -176,11 +176,11 @@ def _recognize_shazam(filepath: Path, start_sec: float = -1.0) -> List[Dict[str,
         try:
             for idx, off in enumerate(offsets):
                 if idx > 0:
-                    await asyncio.sleep(0.4)
-                sample = _extract_audio_sample(filepath, start_sec=off, dur_sec=5.0)
+                    await asyncio.sleep(0.25)
+                sample = _extract_audio_sample(filepath, start_sec=off, dur_sec=7.0)
                 target = sample or filepath
                 try:
-                    out = await asyncio.wait_for(shazam.recognize(str(target)), timeout=9.0)
+                    out = await asyncio.wait_for(shazam.recognize(str(target)), timeout=7.5)
                     track = (out or {}).get("track")
                     if isinstance(track, dict) and track.get("title"):
                         sections = track.get("sections") or []
@@ -214,12 +214,13 @@ def _recognize_shazam(filepath: Path, start_sec: float = -1.0) -> List[Dict[str,
                             pass
         finally:
             hc = getattr(shazam, "http_client", None)
-            client = getattr(hc, "client", None)
-            if client is not None and hasattr(client, "close"):
-                try:
-                    await client.close()
-                except Exception:
-                    pass
+            if hc is not None:
+                for obj in (hc, getattr(hc, "client", None), getattr(hc, "_client", None)):
+                    if obj is not None and hasattr(obj, "close"):
+                        try:
+                            await obj.close()
+                        except Exception:
+                            pass
         return found
 
     try:
@@ -389,11 +390,11 @@ def recognize_track(
             pass
 
     candidatos: List[Dict[str, Any]] = []
-    # 1. Shazam (100% por áudio, ignora nome do arquivo)
+    # 1. Shazam (100% por áudio, ignora nome do arquivo; ~0.5s)
     candidatos.extend(_recognize_shazam(p, start_sec=start_sec))
-    # 2. AcoustID (fpcalc fingerprint + chave gratuita, 100% por áudio)
+    # 2. AcoustID (fpcalc fingerprint): só roda como fallback se Shazam não encontrou nada!
     key_eff = acoustid_key.strip() or os.environ.get("ACOUSTID_API_KEY", "").strip()
-    if key_eff:
+    if not candidatos and key_eff:
         candidatos.extend(_recognize_acoustid(p, key_eff))
     # 3. Cruzamento textual Deezer + iTunes (somente se audio_only=False)
     if not audio_only and len(candidatos) < 3:

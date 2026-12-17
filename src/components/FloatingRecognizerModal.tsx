@@ -52,6 +52,7 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
   const [engineInfo, setEngineInfo] = useState<{ shazam?: boolean; fpcalc?: boolean; acoustid?: boolean } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const reqSeqRef = useRef<number>(0);
 
   // Posição arrastável (left/top naturais: mouse cima = janela sobe)
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
@@ -111,10 +112,13 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
     }
   }, [acoustidKey]);
 
-  const runRecognize = async (force = false) => {
+  const runRecognize = async (force = false, overrideAudioOnly?: boolean) => {
     if (!isTauri || !track?.caminho) return;
+    const seq = ++reqSeqRef.current;
+    const useAudioOnly = overrideAudioOnly !== undefined ? overrideAudioOnly : audioOnly;
     setLoading(true);
     setErrorMsg(null);
+    setCandidates([]);
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const raw = await invoke<string>('recognize_audio_track', {
@@ -122,8 +126,9 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
         acoustidKey,
         startSec: null,
         force,
-        audioOnly,
+        audioOnly: useAudioOnly,
       });
+      if (seq !== reqSeqRef.current) return;
       const res = JSON.parse(raw);
       if (res.sucesso) {
         setCandidates(res.candidatos || []);
@@ -133,12 +138,17 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
           acoustid: Boolean(res.acoustid_configurado),
         });
         if ((res.candidatos || []).length === 0) {
-          setErrorMsg('Nenhuma correspondência encontrada nas fontes consultadas.');
+          setErrorMsg(
+            useAudioOnly
+              ? 'Não identificado apenas pelo áudio (pode ser remix/ao vivo/edit). Tente buscar também por Nome/Tag.'
+              : 'Nenhuma correspondência encontrada nas fontes consultadas.'
+          );
         }
       } else {
         setErrorMsg(res.erro || 'Falha ao identificar faixa.');
       }
     } catch (e) {
+      if (seq !== reqSeqRef.current) return;
       const rawErr = String(e);
       try {
         const parsedErr = JSON.parse(rawErr);
@@ -147,7 +157,9 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
         setErrorMsg(rawErr);
       }
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -305,8 +317,17 @@ export const FloatingRecognizerModal: React.FC<FloatingRecognizerModalProps> = (
         </div>
 
         {errorMsg && (
-          <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-300">
-            {errorMsg}
+          <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-300 space-y-1.5">
+            <div>{errorMsg}</div>
+            {audioOnly && track?.caminho && (
+              <button
+                type="button"
+                onClick={() => runRecognize(true, false)}
+                className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white text-[10px] font-semibold cursor-pointer"
+              >
+                Buscar também por Nome/Tag (Deezer + iTunes)
+              </button>
+            )}
           </div>
         )}
 
